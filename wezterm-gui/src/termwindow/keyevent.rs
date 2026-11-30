@@ -842,6 +842,15 @@ impl super::TermWindow {
                     return;
                 }
 
+                if self.sidebar_swatch.is_some() {
+                    if window_key.key_is_down && self.sidebar_swatch_key(&key, modifiers) {
+                        context.invalidate();
+                    }
+                    if self.sidebar_swatch.is_some() || window_key.key_is_down {
+                        return;
+                    }
+                }
+
                 if self.tab_group_edit.is_some() && window_key.key_is_down {
                     if self.tab_group_edit_key_input(key.clone(), modifiers, context) {
                         return;

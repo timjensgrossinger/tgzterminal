@@ -53,6 +53,7 @@ impl super::TermWindow {
             | UIItemType::TabPaletteRow { .. }
             | UIItemType::DialogButton { .. }
             | UIItemType::SidebarGroupHeader { .. }
+            | UIItemType::SidebarGroupDelete { .. }
             | UIItemType::SidebarTabExpand { .. }
             | UIItemType::SidebarPaneRow { .. }
             | UIItemType::SidebarPaneClose { .. }
@@ -64,6 +65,8 @@ impl super::TermWindow {
             | UIItemType::SidebarCloseTab(_)
             | UIItemType::CloseTabMenuItem { .. }
             | UIItemType::SidebarContextMenuItem { .. }
+            | UIItemType::SidebarSwatch { .. }
+            | UIItemType::SidebarSwatchDefault
             | UIItemType::SidebarResize { .. }
             | UIItemType::DiffPanelResize { .. }
             | UIItemType::DiffPanelBody
@@ -138,6 +141,7 @@ impl super::TermWindow {
             | UIItemType::TabPaletteRow { .. }
             | UIItemType::DialogButton { .. }
             | UIItemType::SidebarGroupHeader { .. }
+            | UIItemType::SidebarGroupDelete { .. }
             | UIItemType::SidebarTabExpand { .. }
             | UIItemType::SidebarPaneRow { .. }
             | UIItemType::SidebarPaneClose { .. }
@@ -149,6 +153,8 @@ impl super::TermWindow {
             | UIItemType::SidebarCloseTab(_)
             | UIItemType::CloseTabMenuItem { .. }
             | UIItemType::SidebarContextMenuItem { .. }
+            | UIItemType::SidebarSwatch { .. }
+            | UIItemType::SidebarSwatchDefault
             | UIItemType::SidebarResize { .. }
             | UIItemType::DiffPanelResize { .. }
             | UIItemType::DiffPanelBody
@@ -658,6 +664,23 @@ impl super::TermWindow {
             }
         }
 
+        if matches!(&event.kind, WMEK::Press(_)) && self.sidebar_swatch.is_some() {
+            let on_swatch = matches!(
+                &ui_item,
+                Some(item)
+                    if matches!(
+                        item.item_type,
+                        UIItemType::SidebarSwatch { .. }
+                            | UIItemType::SidebarSwatchDefault
+                            | UIItemType::SidebarDropdownBody
+                    )
+            );
+            if !on_swatch {
+                self.sidebar_swatch = None;
+                context.invalidate();
+            }
+        }
+
         if matches!(&event.kind, WMEK::Press(_)) && self.usage_menu.is_some() {
             let on_usage_menu = matches!(
                 &ui_item,
@@ -1001,6 +1024,28 @@ impl super::TermWindow {
             | UIItemType::DialogButton { .. } => {
                 self.mouse_event_modal(&item.item_type, &event, context);
             }
+            UIItemType::SidebarGroupDelete { group_idx } => {
+                context.set_cursor(Some(CursorIcon::Default));
+                if event.kind == WMEK::Press(MousePress::Right) {
+                    self.open_sidebar_context_menu(
+                        SidebarContextMenuKind::Group { group_idx },
+                        &event,
+                    );
+                }
+                if event.kind == WMEK::Release(MousePress::Left) {
+                    self.pressed_ui_item = None;
+                    let id = self
+                        .tab_groups
+                        .borrow()
+                        .groups()
+                        .get(group_idx)
+                        .map(|group| group.id.clone());
+                    if let Some(id) = id {
+                        self.delete_tab_group(id, false);
+                    }
+                }
+                context.invalidate();
+            }
             UIItemType::SidebarGroupHeader { group_idx } => {
                 if event.kind == WMEK::Press(MousePress::Right) {
                     self.open_sidebar_context_menu(
@@ -1289,6 +1334,20 @@ impl super::TermWindow {
             }
             UIItemType::SidebarContextMenuItem { action } => {
                 self.mouse_event_sidebar_context_menu_item(action, event, context);
+            }
+            UIItemType::SidebarSwatch { at } => {
+                context.set_cursor(Some(CursorIcon::Default));
+                if event.kind == WMEK::Release(MousePress::Left) {
+                    self.sidebar_swatch_pick(Some(at));
+                }
+                context.invalidate();
+            }
+            UIItemType::SidebarSwatchDefault => {
+                context.set_cursor(Some(CursorIcon::Default));
+                if event.kind == WMEK::Release(MousePress::Left) {
+                    self.sidebar_swatch_pick(None);
+                }
+                context.invalidate();
             }
             UIItemType::SidebarFooterAction(footer_item) => {
                 context.set_cursor(Some(CursorIcon::Default));
@@ -3879,6 +3938,16 @@ impl super::TermWindow {
             ) => {
                 self.toggle_agent_section_collapsed();
             }
+            (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::TabColor) => {
+                if let Some(tab) = self.mux_tab_ids().get(tab_idx).copied() {
+                    self.open_sidebar_swatch(menu.x, menu.y, super::SwatchTarget::TabBg(tab));
+                }
+            }
+            (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::TabTextColor) => {
+                if let Some(tab) = self.mux_tab_ids().get(tab_idx).copied() {
+                    self.open_sidebar_swatch(menu.x, menu.y, super::SwatchTarget::TabFg(tab));
+                }
+            }
             (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::MoveToGroupMenu) => {
                 self.sidebar_context_menu = Some(SidebarContextMenuState {
                     x: menu.x,
@@ -3927,23 +3996,26 @@ impl super::TermWindow {
                     return;
                 };
                 match (action, &id) {
-                    (
-                        SidebarContextAction::RenameGroup,
-                        super::tgz_tab_groups::GroupId::Custom(name),
-                    ) => {
+                    (SidebarContextAction::RenameGroup, _) => {
+                        let text = self.tab_groups.borrow().display_name(&id);
                         self.sidebar_search = None;
                         self.tab_group_edit = Some(super::TabGroupEdit {
-                            text: name.clone(),
-                            target: super::TabGroupEditTarget::Rename(name.clone()),
+                            text,
+                            target: super::TabGroupEditTarget::Rename(id.clone()),
                         });
                     }
-                    (
-                        SidebarContextAction::DeleteGroup,
-                        super::tgz_tab_groups::GroupId::Custom(name),
-                    ) => {
-                        let mut groups = self.tab_groups.borrow_mut();
-                        groups.delete_custom(name);
-                        super::tgz_ui_state::save_tab_groups(&groups.custom_names());
+                    (SidebarContextAction::GroupColor, _) => {
+                        self.open_sidebar_swatch(
+                            menu.x,
+                            menu.y,
+                            super::SwatchTarget::Group(id.clone()),
+                        );
+                    }
+                    (SidebarContextAction::DeleteGroup, _) => {
+                        self.delete_tab_group(id.clone(), false);
+                    }
+                    (SidebarContextAction::DeleteGroupWithTabs, _) => {
+                        self.delete_tab_group(id.clone(), true);
                     }
                     (SidebarContextAction::RegroupByFolder, _) => {
                         self.tab_groups.borrow_mut().regroup_by_folder();

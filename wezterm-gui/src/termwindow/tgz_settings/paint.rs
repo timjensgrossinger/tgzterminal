@@ -1850,63 +1850,20 @@ impl TermWindow {
         }
 
         if let Some((rect, cell, swatches, highlighted)) = &swatch_grid {
-            let surface = opaque(lerp_rgba(ground, sb.text_meta, 0.14));
-            let stroke = dpi_scale.round().max(1.);
-            self.sidebar_rounded_fill(
+            let highlighted = *highlighted;
+            let hovered = hovered.clone();
+            self.paint_swatch_grid(
                 layers,
-                0,
                 *rect,
-                8. * dpi_scale,
+                popup_pad,
+                *cell,
+                swatches,
+                opaque(lerp_rgba(ground, sb.text_meta, 0.14)),
                 opaque(lerp_rgba(ground, sb.text_meta, 0.45)),
+                accent,
+                |at, item_type| at == highlighted || hovered.as_ref() == Some(item_type),
+                |at| UIItemType::Settings(SettingsHit::Swatch(at)),
             )?;
-            self.sidebar_rounded_fill(
-                layers,
-                0,
-                euclid::rect(
-                    rect.origin.x + stroke,
-                    rect.origin.y + stroke,
-                    rect.size.width - stroke * 2.,
-                    rect.size.height - stroke * 2.,
-                ),
-                (8. * dpi_scale - stroke).max(0.),
-                surface,
-            )?;
-            let columns = super::catalog::SWATCH_COLUMNS;
-            let inset = (2. * dpi_scale).round().max(1.);
-            for (at, hex) in swatches.iter().enumerate() {
-                let Ok(color) = config::RgbaColor::try_from(hex.clone()) else {
-                    continue;
-                };
-                let x = rect.origin.x + popup_pad + (at % columns) as f32 * cell;
-                let y = rect.origin.y + popup_pad + (at / columns) as f32 * cell;
-                let item_type = UIItemType::Settings(SettingsHit::Swatch(at));
-                let lit = at == *highlighted || hovered.as_ref() == Some(&item_type);
-                if lit {
-                    // A ring in the accent, then the colour inside it.
-                    self.sidebar_rounded_fill(
-                        layers,
-                        0,
-                        euclid::rect(x, y, *cell, *cell),
-                        5. * dpi_scale,
-                        accent,
-                    )?;
-                }
-                let pad = if lit { inset * 2. } else { inset };
-                self.sidebar_rounded_fill(
-                    layers,
-                    0,
-                    euclid::rect(x + pad, y + pad, cell - pad * 2., cell - pad * 2.),
-                    (4. * dpi_scale).min((cell - pad * 2.) * 0.5),
-                    color.to_linear(),
-                )?;
-                self.ui_items.push(UIItem {
-                    x: x as usize,
-                    y: y as usize,
-                    width: *cell as usize,
-                    height: *cell as usize,
-                    item_type,
-                });
-            }
         }
 
         let footer = match &state.message {

@@ -140,6 +140,7 @@ pub(crate) mod tgz_settings;
 pub(crate) mod tgz_sidebar_focus;
 pub mod tgz_ssh_hosts;
 pub mod tgz_ssh_setup;
+pub(crate) mod tgz_tab_colors;
 pub(crate) mod tgz_tab_groups;
 pub(crate) mod tgz_tooltip;
 pub mod tgz_ui_state;
@@ -548,6 +549,11 @@ pub enum UIItemType {
     SidebarGroupHeader {
         group_idx: usize,
     },
+    /// The × on a hovered group header: removes the group, its tabs move to
+    /// the group above.
+    SidebarGroupDelete {
+        group_idx: usize,
+    },
     /// Chevron on a split tab's row that shows or hides its pane children.
     SidebarTabExpand {
         tab_idx: usize,
@@ -761,6 +767,12 @@ pub enum UIItemType {
     SidebarContextMenuItem {
         action: SidebarContextAction,
     },
+    /// A cell of the tab/group colour grid.
+    SidebarSwatch {
+        at: usize,
+    },
+    /// The grid's "Default" / "Auto" row: back to no colour of its own.
+    SidebarSwatchDefault,
 }
 
 /// What a row of a sidebar context menu does. The object it acts on is the
@@ -798,9 +810,19 @@ pub enum SidebarContextAction {
     MoveToGroup(usize),
     /// Name a new group; from a tab's menu the tab moves into it.
     NewGroup,
+    /// Rename any group: a custom one gets a new name, a project group or
+    /// "Other" a label.
     RenameGroup,
-    /// Remove a group the user made; its tabs are sorted by folder again.
+    /// Tab: pick its background colour from the swatch grid.
+    TabColor,
+    /// Tab: pick its text colour from the swatch grid.
+    TabTextColor,
+    /// Group: pick the colour every tab in it gets.
+    GroupColor,
+    /// Remove a group of any kind; its tabs move to the group above.
     DeleteGroup,
+    /// Remove a group and close its tabs (asking first when one is busy).
+    DeleteGroupWithTabs,
     /// Sort automatically placed tabs by the folder they are in now.
     RegroupByFolder,
     CloseGroupTabs,
@@ -843,8 +865,29 @@ pub(crate) struct TabGroupEdit {
 pub(crate) enum TabGroupEditTarget {
     /// A new group; `tab` moves into it once it is named.
     New { tab: Option<mux::tab::TabId> },
-    /// The group of this name gets a new one.
-    Rename(String),
+    /// This group gets a new name (custom) or a label (project, "Other").
+    Rename(tgz_tab_groups::GroupId),
+}
+
+/// What the swatch popup colours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SwatchTarget {
+    TabBg(mux::tab::TabId),
+    TabFg(mux::tab::TabId),
+    Group(tgz_tab_groups::GroupId),
+}
+
+/// The colour grid opened from a tab's or a group's right-click menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SwatchPopup {
+    pub x: usize,
+    pub y: usize,
+    pub target: SwatchTarget,
+    /// The cell the keyboard is on; `None` = the "Default" row.
+    pub highlighted: Option<usize>,
+    /// Whether the keyboard has moved: the highlight is then shown on the
+    /// row as a preview even with the mouse elsewhere.
+    pub keyboard: bool,
 }
 
 /// A button of the bar shown while the footer is being customized.
@@ -1614,6 +1657,10 @@ pub struct TermWindow {
     sidebar_footer_slots: Vec<tgz_footer::PaintedSlot>,
     /// Which group each sidebar tab is in; see `tgz_tab_groups`.
     tab_groups: RefCell<tgz_tab_groups::TabGroups>,
+    /// Colours the user gave tabs; see `tgz_tab_colors`.
+    tab_colors: RefCell<tgz_tab_colors::TabColorStore>,
+    /// The colour grid, while open; takes the keyboard.
+    sidebar_swatch: Option<SwatchPopup>,
     /// The tab palette, while open.
     tab_palette: Option<TabPalette>,
     /// The close dialog, while it waits for an answer.
@@ -2229,8 +2276,25 @@ impl TermWindow {
                 for name in tgz_ui_state::load_tab_groups() {
                     groups.create_custom(&name);
                 }
+                let (labels, colors) = tgz_ui_state::load_tab_group_looks();
+                for (key, label) in labels {
+                    if let Some(id) = tgz_tab_groups::GroupId::from_key(&key) {
+                        groups.set_label(id, label);
+                    }
+                }
+                for (key, color) in colors {
+                    if let Some(id) = tgz_tab_groups::GroupId::from_key(&key) {
+                        if tgz_tab_colors::parse_hex(&color).is_some() {
+                            groups.set_color(&id, Some(color));
+                        }
+                    }
+                }
                 groups
             }),
+            tab_colors: RefCell::new(tgz_tab_colors::TabColorStore::with_dirs(
+                tgz_ui_state::load_tab_colors_by_dir(),
+            )),
+            sidebar_swatch: None,
             tab_group_edit: None,
             tab_palette: None,
             chrome_dialog: None,
@@ -6527,23 +6591,66 @@ done
             return;
         };
         let name = edit.text.trim().to_string();
-        if name.is_empty() {
+        // An empty name resets a project group's or "Other"'s label; a
+        // custom group cannot be nameless.
+        let resets = matches!(
+            &edit.target,
+            TabGroupEditTarget::Rename(id) if !matches!(id, tgz_tab_groups::GroupId::Custom(_))
+        );
+        if name.is_empty() && !resets {
             return;
         }
-        let mut groups = self.tab_groups.borrow_mut();
-        match edit.target {
-            TabGroupEditTarget::New { tab } => {
-                // An existing name is fine here: the tab joins that group.
-                groups.create_custom(&name);
-                if let Some(tab) = tab {
-                    groups.move_tab(tab, &tgz_tab_groups::GroupId::Custom(name));
+        {
+            let mut groups = self.tab_groups.borrow_mut();
+            match edit.target {
+                TabGroupEditTarget::New { tab } => {
+                    // An existing name is fine here: the tab joins that group.
+                    groups.create_custom(&name);
+                    if let Some(tab) = tab {
+                        groups.move_tab(tab, &tgz_tab_groups::GroupId::Custom(name));
+                    }
+                }
+                TabGroupEditTarget::Rename(id) => {
+                    groups.rename(&id, &name);
                 }
             }
-            TabGroupEditTarget::Rename(old) => {
-                groups.rename_custom(&old, &name);
-            }
         }
-        tgz_ui_state::save_tab_groups(&groups.custom_names());
+        self.save_tab_group_looks();
+    }
+
+    /// Removes a sidebar group. Without `with_tabs` its tabs move to the
+    /// group above; with it they are closed first, and a cancelled close
+    /// keeps the group.
+    pub(crate) fn delete_tab_group(&mut self, id: tgz_tab_groups::GroupId, with_tabs: bool) {
+        let ids = self.mux_tab_ids();
+        let tabs = self.tab_groups.borrow().tabs_of(&id, &ids);
+        let finish = move |window: &mut TermWindow| {
+            if window.tab_groups.borrow_mut().delete(&id) {
+                window.save_tab_group_looks();
+            }
+            if let Some(w) = window.window.as_ref() {
+                w.invalidate();
+            }
+        };
+        if !with_tabs {
+            finish(self);
+            return;
+        }
+        let anchor = tabs
+            .first()
+            .and_then(|tab| ids.iter().position(|id| id == tab))
+            .unwrap_or(0);
+        self.close_tabs_confirming_then(tabs, anchor, finish);
+    }
+
+    /// Writes the user's groups, their labels and colours. On change only.
+    pub(crate) fn save_tab_group_looks(&self) {
+        let groups = self.tab_groups.borrow();
+        tgz_ui_state::save_tab_group_looks(
+            &groups.custom_names(),
+            groups.labels_by_key(),
+            groups.colors_by_key(),
+        );
     }
 
     /// Reorders the mux tabs so every sidebar group is one contiguous run,
@@ -6800,7 +6907,19 @@ done
     /// it been closed on its own (a program is still running in it). One
     /// question covers the batch.
     fn close_tabs_confirming(&mut self, tab_ids: Vec<TabId>, anchor_tab_idx: usize) {
+        self.close_tabs_confirming_then(tab_ids, anchor_tab_idx, |_| {});
+    }
+
+    /// `close_tabs_confirming`, then `then` once the tabs are closed. Never
+    /// runs `then` when the user cancels.
+    fn close_tabs_confirming_then(
+        &mut self,
+        tab_ids: Vec<TabId>,
+        anchor_tab_idx: usize,
+        then: impl FnOnce(&mut TermWindow) + Send + Sync + 'static,
+    ) {
         if tab_ids.is_empty() {
+            then(self);
             return;
         }
         let mux = Mux::get();
@@ -6813,12 +6932,13 @@ done
             .count();
         let total = tab_ids.len();
         let tab_ids_for_lines = tab_ids.clone();
-        let close = move |_: &mut TermWindow| {
+        let close = move |window: &mut TermWindow| {
             let mux = Mux::get();
             // Descending, so earlier indices stay valid during the sweep.
             for tab_id in tab_ids.into_iter().rev() {
                 mux.remove_tab(tab_id);
             }
+            then(window);
         };
         if busy == 0 {
             close(self);

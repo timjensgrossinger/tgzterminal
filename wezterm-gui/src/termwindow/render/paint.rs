@@ -399,6 +399,8 @@ impl crate::TermWindow {
             .context("paint_close_tab_menu")?;
         self.paint_sidebar_context_menu(&mut layers)
             .context("paint_sidebar_context_menu")?;
+        self.paint_sidebar_swatch(&mut layers)
+            .context("paint_sidebar_swatch")?;
         self.paint_ssh_launch_menu(&mut layers)
             .context("paint_ssh_launch_menu")?;
         self.paint_usage_menu(&mut layers)

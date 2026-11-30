@@ -39,6 +39,30 @@ impl GroupId {
             Self::Other => "Other".to_string(),
         }
     }
+
+    /// A stable string for the state file: `project:<path>`,
+    /// `custom:<name>` or `other`. A project path survives a restart, a
+    /// `TabId` does not.
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Project(root) => format!("project:{}", root.to_string_lossy()),
+            Self::Custom(name) => format!("custom:{name}"),
+            Self::Other => "other".to_string(),
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        if key == "other" {
+            return Some(Self::Other);
+        }
+        if let Some(path) = key.strip_prefix("project:") {
+            return (!path.is_empty()).then(|| Self::Project(PathBuf::from(path)));
+        }
+        if let Some(name) = key.strip_prefix("custom:") {
+            return (!name.is_empty()).then(|| Self::Custom(name.to_string()));
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +77,12 @@ pub(crate) struct TabGroups {
     member: HashMap<TabId, GroupId>,
     /// Tabs parked in `Other` only because no project was known yet.
     provisional: HashSet<TabId>,
+    /// Names the user gave a project group or "Other". A custom group's
+    /// name is its id, so it never has an entry here. Kept across `prune`:
+    /// a project that empties and comes back keeps its name.
+    labels: HashMap<GroupId, String>,
+    /// `#rrggbb` per group, applied to every tab in it. Kept across `prune`.
+    colors: HashMap<GroupId, String>,
 }
 
 impl TabGroups {
@@ -140,14 +170,117 @@ impl TabGroups {
         for id in self.member.values_mut().filter(|id| **id == old_id) {
             *id = new_id.clone();
         }
+        if let Some(color) = self.colors.remove(&old_id) {
+            self.colors.insert(new_id, color);
+        }
         true
     }
 
-    /// Removes a group the user made. Its tabs are placed again as if new.
-    pub(crate) fn delete_custom(&mut self, name: &str) {
-        let id = GroupId::Custom(name.to_string());
-        self.groups.retain(|group| group.id != id);
-        self.member.retain(|_, group| *group != id);
+    /// Renames any group. A custom group gets a new id (`rename_custom`);
+    /// a project group or "Other" gets a label, and an empty name or the
+    /// group's own name clears the label again. False when nothing changed
+    /// or the new custom name is taken.
+    pub(crate) fn rename(&mut self, id: &GroupId, new: &str) -> bool {
+        if let GroupId::Custom(old) = id {
+            return self.rename_custom(old, new);
+        }
+        let new = new.trim();
+        let before = self.labels.get(id).cloned();
+        if new.is_empty() || new == id.name() {
+            self.labels.remove(id);
+        } else {
+            self.labels.insert(id.clone(), new.to_string());
+        }
+        self.labels.get(id).cloned() != before
+    }
+
+    /// What the header shows: the user's label, else the group's own name.
+    pub(crate) fn display_name(&self, id: &GroupId) -> String {
+        self.labels.get(id).cloned().unwrap_or_else(|| id.name())
+    }
+
+    pub(crate) fn set_label(&mut self, id: GroupId, label: String) {
+        if !matches!(id, GroupId::Custom(_)) && !label.trim().is_empty() {
+            self.labels.insert(id, label);
+        }
+    }
+
+    /// Labels by `GroupId::key`, for the state file.
+    pub(crate) fn labels_by_key(&self) -> std::collections::BTreeMap<String, String> {
+        self.labels
+            .iter()
+            .map(|(id, label)| (id.key(), label.clone()))
+            .collect()
+    }
+
+    pub(crate) fn color_of(&self, id: &GroupId) -> Option<&str> {
+        self.colors.get(id).map(String::as_str)
+    }
+
+    /// `None` clears the group's colour.
+    pub(crate) fn set_color(&mut self, id: &GroupId, color: Option<String>) {
+        match color {
+            Some(color) => {
+                self.colors.insert(id.clone(), color);
+            }
+            None => {
+                self.colors.remove(id);
+            }
+        }
+    }
+
+    /// Colours by `GroupId::key`, for the state file.
+    pub(crate) fn colors_by_key(&self) -> std::collections::BTreeMap<String, String> {
+        self.colors
+            .iter()
+            .map(|(id, color)| (id.key(), color.clone()))
+            .collect()
+    }
+
+    /// Where `delete` would put the group's tabs: the group above it, else
+    /// the one below, else "Other". `None` when there is nowhere to go (the
+    /// group is "Other" and the only one) or the group does not exist.
+    pub(crate) fn delete_target(&self, id: &GroupId) -> Option<GroupId> {
+        let idx = self.groups.iter().position(|group| &group.id == id)?;
+        let above = idx.checked_sub(1).and_then(|i| self.groups.get(i));
+        let below = self.groups.get(idx + 1);
+        match above.or(below) {
+            Some(group) => Some(group.id.clone()),
+            None if *id != GroupId::Other => Some(GroupId::Other),
+            None => None,
+        }
+    }
+
+    /// Whether `delete` can remove this group.
+    pub(crate) fn can_delete(&self, id: &GroupId) -> bool {
+        self.delete_target(id).is_some()
+    }
+
+    /// Removes a group of any kind, with its name and colour. Its tabs move
+    /// to `delete_target` and stay there, like tabs the user moved. A
+    /// project group comes back only when a new tab opens in that folder.
+    /// False when the group cannot be deleted.
+    pub(crate) fn delete(&mut self, id: &GroupId) -> bool {
+        let Some(target) = self.delete_target(id) else {
+            return false;
+        };
+        let moved: Vec<TabId> = self
+            .member
+            .iter()
+            .filter(|(_, group)| *group == id)
+            .map(|(tab, _)| *tab)
+            .collect();
+        self.groups.retain(|group| &group.id != id);
+        if !moved.is_empty() {
+            self.ensure_group(&target);
+        }
+        for tab in moved {
+            self.member.insert(tab, target.clone());
+            self.provisional.remove(&tab);
+        }
+        self.labels.remove(id);
+        self.colors.remove(id);
+        true
     }
 
     /// Names of the groups the user made, in order.
@@ -354,9 +487,10 @@ mod tests {
         assert!(groups.rename_custom("Infra", "Ops"));
         assert_eq!(groups.group_of(1), Some(&GroupId::Custom("Ops".into())));
         assert!(!groups.rename_custom("Ops", "Ops"));
-        groups.delete_custom("Ops");
-        assert_eq!(groups.group_of(1), None);
-        assert!(groups.needs_root(1));
+        assert!(groups.delete(&GroupId::Custom("Ops".into())));
+        // Nothing above or below: the tab goes to "Other" and stays there.
+        assert_eq!(groups.group_of(1), Some(&GroupId::Other));
+        assert!(!groups.needs_root(1));
     }
 
     #[test]
@@ -379,5 +513,107 @@ mod tests {
         assert!(groups.groups()[0].collapsed);
         assert_eq!(GroupId::Other.name(), "Other");
         assert_eq!(project("a").name(), "a");
+    }
+
+    #[test]
+    fn group_keys_round_trip() {
+        for id in [
+            project("a"),
+            GroupId::Custom("Infra".into()),
+            GroupId::Other,
+        ] {
+            assert_eq!(GroupId::from_key(&id.key()), Some(id));
+        }
+        assert_eq!(GroupId::from_key("project:"), None);
+        assert_eq!(GroupId::from_key("custom:"), None);
+        assert_eq!(GroupId::from_key("nonsense"), None);
+    }
+
+    #[test]
+    fn a_project_group_label_survives_pruning_and_comes_back() {
+        let mut groups = TabGroups::default();
+        groups.assign(1, Some(&root("a")), true);
+        assert!(groups.rename(&project("a"), "Frontend"));
+        assert_eq!(groups.display_name(&project("a")), "Frontend");
+        groups.set_color(&project("a"), Some("#336699".into()));
+        groups.prune(&[]);
+        assert!(groups.groups().is_empty());
+        groups.assign(2, Some(&root("a")), true);
+        assert_eq!(groups.display_name(&project("a")), "Frontend");
+        assert_eq!(groups.color_of(&project("a")), Some("#336699"));
+    }
+
+    #[test]
+    fn an_empty_or_own_name_clears_the_label() {
+        let mut groups = TabGroups::default();
+        assert!(groups.rename(&GroupId::Other, "Misc"));
+        assert_eq!(groups.display_name(&GroupId::Other), "Misc");
+        assert!(!groups.rename(&GroupId::Other, "Misc"));
+        assert!(groups.rename(&GroupId::Other, "  "));
+        assert_eq!(groups.display_name(&GroupId::Other), "Other");
+        assert!(groups.rename(&project("a"), "Web"));
+        assert!(groups.rename(&project("a"), "a"));
+        assert!(groups.labels_by_key().is_empty());
+    }
+
+    #[test]
+    fn renaming_a_custom_group_carries_its_colour() {
+        let mut groups = TabGroups::default();
+        assert!(groups.create_custom("Infra"));
+        let infra = GroupId::Custom("Infra".into());
+        groups.set_color(&infra, Some("#ff0000".into()));
+        assert!(groups.rename(&infra, "Ops"));
+        let ops = GroupId::Custom("Ops".into());
+        assert_eq!(groups.color_of(&ops), Some("#ff0000"));
+        assert_eq!(groups.color_of(&infra), None);
+        assert_eq!(groups.display_name(&ops), "Ops");
+        assert!(groups.delete(&ops));
+        assert!(groups.colors_by_key().is_empty());
+    }
+
+    #[test]
+    fn deleting_a_group_moves_its_tabs_to_the_group_above() {
+        let mut groups = TabGroups::default();
+        groups.assign(1, Some(&root("a")), true);
+        groups.assign(2, Some(&root("b")), true);
+        groups.assign(3, Some(&root("b")), true);
+        let a = GroupId::Project(root("a"));
+        let b = GroupId::Project(root("b"));
+        groups.rename(&b, "Bee");
+        groups.set_color(&b, Some("#00ff00".into()));
+        assert!(groups.delete(&b));
+        assert_eq!(groups.group_of(2), Some(&a));
+        assert_eq!(groups.group_of(3), Some(&a));
+        assert!(groups.groups().iter().all(|g| g.id != b));
+        // Its name and colour go with it.
+        assert!(groups.labels_by_key().is_empty());
+        assert!(groups.colors_by_key().is_empty());
+        // The moved tabs stay put when their folder is seen again.
+        groups.assign(2, Some(&root("b")), true);
+        assert_eq!(groups.group_of(2), Some(&a));
+        assert_eq!(groups.desired_order(&[1, 2, 3]), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn deleting_the_first_group_moves_its_tabs_down() {
+        let mut groups = TabGroups::default();
+        groups.assign(1, Some(&root("a")), true);
+        groups.assign(2, Some(&root("b")), true);
+        assert!(groups.delete(&GroupId::Project(root("a"))));
+        assert_eq!(groups.group_of(1), Some(&GroupId::Project(root("b"))));
+        assert_eq!(groups.groups().len(), 1);
+    }
+
+    #[test]
+    fn the_only_other_group_cannot_be_deleted() {
+        let mut groups = TabGroups::default();
+        groups.assign(1, None, true);
+        assert!(!groups.can_delete(&GroupId::Other));
+        assert!(!groups.delete(&GroupId::Other));
+        assert_eq!(groups.group_of(1), Some(&GroupId::Other));
+        // An empty group the user made goes without touching anything else.
+        assert!(groups.create_custom("Empty"));
+        assert!(groups.delete(&GroupId::Custom("Empty".into())));
+        assert_eq!(groups.groups().len(), 1);
     }
 }

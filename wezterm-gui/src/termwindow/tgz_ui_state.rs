@@ -43,6 +43,20 @@ struct TgzUiState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab_groups: Option<Vec<String>>,
 
+    /// Names the user gave project groups and "Other", by `GroupId::key`
+    /// (`project:<path>` / `other`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab_group_labels: Option<std::collections::BTreeMap<String, String>>,
+
+    /// `#rrggbb` per tab group, by `GroupId::key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab_group_colors: Option<std::collections::BTreeMap<String, String>>,
+
+    /// Tab colours remembered by the folder the tab was in when it was
+    /// coloured (`TabId`s do not survive a restart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab_colors_by_dir: Option<std::collections::BTreeMap<String, super::tgz_tab_colors::TabColors>>,
+
     /// Tab indices whose pane children are expanded in the sidebar. Stored as
     /// a plain list because a tab index is the only identity the sidebar row
     /// model has; indices shift when tabs are reordered or closed, so on
@@ -169,6 +183,45 @@ pub fn load_tab_groups() -> Vec<String> {
 pub fn save_tab_groups(names: &[String]) {
     let mut state = read_state();
     state.tab_groups = Some(names.to_vec());
+    write_state(&state);
+}
+
+/// Group labels and group colours, both by `GroupId::key`.
+pub fn load_tab_group_looks() -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+) {
+    let state = read_state();
+    (
+        state.tab_group_labels.unwrap_or_default(),
+        state.tab_group_colors.unwrap_or_default(),
+    )
+}
+
+/// Persist the user's groups: names, labels and colours, in one write.
+pub fn save_tab_group_looks(
+    names: &[String],
+    labels: std::collections::BTreeMap<String, String>,
+    colors: std::collections::BTreeMap<String, String>,
+) {
+    let mut state = read_state();
+    state.tab_groups = Some(names.to_vec());
+    state.tab_group_labels = (!labels.is_empty()).then_some(labels);
+    state.tab_group_colors = (!colors.is_empty()).then_some(colors);
+    write_state(&state);
+}
+
+/// Tab colours remembered by folder.
+pub fn load_tab_colors_by_dir(
+) -> std::collections::BTreeMap<String, super::tgz_tab_colors::TabColors> {
+    read_state().tab_colors_by_dir.unwrap_or_default()
+}
+
+pub fn save_tab_colors_by_dir(
+    by_dir: &std::collections::BTreeMap<String, super::tgz_tab_colors::TabColors>,
+) {
+    let mut state = read_state();
+    state.tab_colors_by_dir = (!by_dir.is_empty()).then(|| by_dir.clone());
     write_state(&state);
 }
 
@@ -569,6 +622,9 @@ mod tests {
             ssh_recent_hosts: None,
             ssh_host_transports: None,
             tab_groups: None,
+            tab_group_labels: None,
+            tab_group_colors: None,
+            tab_colors_by_dir: None,
             sidebar_expanded_tabs: Some(vec![0, 2]),
             agent_section_collapsed: None,
             agent_section_view: None,
@@ -647,6 +703,9 @@ mod tests {
             ssh_recent_hosts: None,
             ssh_host_transports: None,
             tab_groups: None,
+            tab_group_labels: None,
+            tab_group_colors: None,
+            tab_colors_by_dir: None,
             sidebar_expanded_tabs: Some(vec![0]),
             agent_section_collapsed: None,
             agent_section_view: None,

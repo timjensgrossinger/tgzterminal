@@ -159,6 +159,41 @@ config.sidebar_scroll_bar = true
 | `sidebar_tab_hover_details` | bool | `false` | Shows the metadata sub-line on the active/hovered row — **and makes every row two text lines tall** whether or not you hover, so fewer tabs fit on screen. |
 | `sidebar_scroll_bar` | bool | `true` | Slim tab-list scrollbar when the list overflows. Reserves a 30px gutter, which narrows every row's text budget. |
 
+### Tab and group colours, group names
+
+These are set in the app, not in Lua, and kept in `tgz-ui-state.json`.
+
+- **Rename any group**: right click a group header → *Rename group…*. A
+  project group or "Other" keeps its folder as its identity and just shows
+  your name; an empty name brings the folder name back. A group you made is
+  renamed outright.
+- **Delete a group**: the × on a hovered group header, or right click →
+  *Delete group*, removes the group (with its name and colour) and keeps its
+  tabs: they move to the group above (the group below when it was the first,
+  "Other" when it was the only one) and stay there. Right click → *Delete
+  group and its tabs* closes the tabs too, asking first when one is still
+  running something; cancelling keeps the group. A project group you deleted
+  comes back only when a new tab opens in that folder. "Other" cannot be
+  deleted while it is the only group.
+- **Group colour**: right click a group header → *Group colour…*. Every tab in
+  the group is tinted with it, and a dot before the header's name shows it.
+- **Tab colour / text colour**: right click a tab (row or rail tile) → *Tab
+  colour…* / *Text colour…*. A tab's own colour wins over its group's. Text
+  left on *Auto (readable)* picks light or dark against the row; pick one
+  yourself when Auto is not what you want.
+- The picker is the same 48-swatch grid as the Settings tab's colour fields.
+  Hovering a swatch (or moving to it with the arrow keys) previews it on the
+  row; `Enter` picks, `Esc` leaves everything as it was. *Default* removes the
+  colour.
+- On a coloured row the agent ring, its running and waiting colours and the
+  amber "waiting" text are pushed lighter or darker until they keep at least
+  3:1 contrast against the row, so status stays readable on any tint. Rows
+  without a colour look exactly as before.
+- A tab's colour is remembered by the folder (project root) the tab was in
+  when you coloured it: after a restart, a tab that opens there gets it back,
+  which includes agent sessions reopened by the restore. Group names and
+  colours persist by group (folder path for project groups).
+
 ### Sidebar search
 
 The search field at the top of the sidebar filters the tab list as you type,

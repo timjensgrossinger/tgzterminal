@@ -44,7 +44,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
 use termwiz::cell::{grapheme_column_width, unicode_column_width, CellAttributes, Intensity};
-use termwiz::color::ColorAttribute;
 use termwiz::surface::{Line, SequenceNo};
 use url::Url;
 use window::color::LinearRgba;
@@ -54,11 +53,20 @@ mod assist;
 mod modal;
 mod search;
 mod ssh_setup;
+mod swatch;
 
 const INSET: f32 = 8.;
 const GAP: f32 = 4.;
 /// The gap between two footer buttons, for the code that drags them.
 pub(crate) const FOOTER_GAP: f32 = GAP;
+/// How far a coloured tab row's fills lean from the sidebar's surface toward
+/// the tab's colour: resting, under the pointer, pressed, active.
+const TAB_TINT_REST: f32 = 0.42;
+const TAB_TINT_HOVER: f32 = 0.56;
+const TAB_TINT_PRESSED: f32 = 0.66;
+const TAB_TINT_ACTIVE: f32 = 0.78;
+/// Contrast ring, waiting and attention colours keep against a coloured row.
+const TAB_TINT_STATUS_CONTRAST: f32 = 3.0;
 pub(crate) const PAD_X: f32 = 10.;
 const ACTIVE_RAIL_W: f32 = 3.;
 /// How far the active tab row's one-pixel edge is mixed from its fill
@@ -4984,6 +4992,8 @@ pub(crate) fn sidebar_context_menu_rows(
                     ..row(SidebarContextAction::CopyMenu, "Copy")
                 },
                 row(SidebarContextAction::TabNavigator, "Tab Navigator\u{2026}"),
+                row(SidebarContextAction::TabColor, "Tab colour\u{2026}"),
+                row(SidebarContextAction::TabTextColor, "Text colour\u{2026}"),
                 SidebarContextRow {
                     divider_above: true,
                     ..row(SidebarContextAction::CloseTab, "Close Tab")
@@ -10568,7 +10578,7 @@ impl crate::TermWindow {
                     .collect();
                 Some(SidebarGroupInput {
                     group_idx,
-                    name: group.id.name(),
+                    name: groups.display_name(&group.id),
                     collapsed: group.collapsed,
                     keep_when_empty: matches!(
                         group.id,
@@ -13249,7 +13259,10 @@ impl crate::TermWindow {
                     .and_then(|tab| groups.group_of(*tab).cloned());
                 for (idx, group) in groups.groups().iter().enumerate() {
                     if Some(&group.id) != current.as_ref() {
-                        specs.push((group.id.name(), row(SidebarContextAction::MoveToGroup(idx))));
+                        specs.push((
+                            groups.display_name(&group.id),
+                            row(SidebarContextAction::MoveToGroup(idx)),
+                        ));
                     }
                 }
                 specs.push((
@@ -13261,23 +13274,24 @@ impl crate::TermWindow {
                 ));
             }
             SidebarContextMenuKind::Group { group_idx } if grouping_on => {
-                let is_custom = self
-                    .tab_groups
-                    .borrow()
-                    .groups()
-                    .get(group_idx)
-                    .is_some_and(|group| {
-                        matches!(
-                            group.id,
-                            crate::termwindow::tgz_tab_groups::GroupId::Custom(_)
-                        )
-                    });
-                if is_custom {
-                    specs.push((
-                        "Rename group\u{2026}".to_string(),
-                        row(SidebarContextAction::RenameGroup),
-                    ));
-                }
+                let (can_delete, has_tabs) = {
+                    let groups = self.tab_groups.borrow();
+                    match groups.groups().get(group_idx) {
+                        Some(group) => (
+                            groups.can_delete(&group.id),
+                            !groups.tabs_of(&group.id, &self.mux_tab_ids()).is_empty(),
+                        ),
+                        None => (false, false),
+                    }
+                };
+                specs.push((
+                    "Rename group\u{2026}".to_string(),
+                    row(SidebarContextAction::RenameGroup),
+                ));
+                specs.push((
+                    "Group colour\u{2026}".to_string(),
+                    row(SidebarContextAction::GroupColor),
+                ));
                 specs.push((
                     "New group\u{2026}".to_string(),
                     row(SidebarContextAction::NewGroup),
@@ -13293,11 +13307,18 @@ impl crate::TermWindow {
                         ..row(SidebarContextAction::CloseGroupTabs)
                     },
                 ));
-                if is_custom {
+                if can_delete {
+                    // Same as the header's ×: the tabs stay, in the group above.
                     specs.push((
                         "Delete group".to_string(),
                         row(SidebarContextAction::DeleteGroup),
                     ));
+                    if has_tabs {
+                        specs.push((
+                            "Delete group and its tabs".to_string(),
+                            row(SidebarContextAction::DeleteGroupWithTabs),
+                        ));
+                    }
                 }
             }
             _ => {}
@@ -14974,6 +14995,7 @@ impl crate::TermWindow {
             });
 
             let mut rail_y = list_top;
+            let row_tab_ids_rail = self.mux_tab_ids();
             for (tab_idx, active, title) in tabs
                 .into_iter()
                 .skip(self.sidebar_scroll_offset)
@@ -14985,6 +15007,14 @@ impl crate::TermWindow {
                     left_pressed && tab_hovered && self.pressed_ui_item.as_ref() == Some(&tab_type);
                 let (symbol, icon_color, rail_agent) =
                     self.sidebar_compact_tab_icon(tab_idx, &title);
+                // A tab or group colour takes the place of the vendor's.
+                let rail_colors = row_tab_ids_rail
+                    .get(tab_idx)
+                    .map(|tab| self.sidebar_tab_row_colors(*tab));
+                let icon_color = rail_colors
+                    .and_then(|colors| colors.bg)
+                    .map(opaque)
+                    .unwrap_or(icon_color);
                 // Exited-unseen: the agent finished while this window was
                 // unfocused and was never seen. Dim the tile so it reads as
                 // "needs attention, but already done". Experimental.
@@ -15116,31 +15146,29 @@ impl crate::TermWindow {
                     )?;
                 }
 
+                // Centred on its ink, in the chrome font, so it sits in the
+                // middle of the tile and of the ring around it. It used to be
+                // laid out in terminal cells, which put a two-letter label
+                // ("Cl") visibly left of the ring's centre.
+                use crate::termwindow::tgz_ui_text::UiFont;
+                let label_font = UiFont::Medium;
                 let mut symbol = symbol;
-                let mut symbol_cols = symbol.chars().count().clamp(1, 2);
-                let mut symbol_pixel_width = cell_width as f32 * symbol_cols as f32;
-                if symbol_cols > 1 && symbol_pixel_width > rail_side - 2. {
+                if symbol.chars().count() > 1
+                    && self.ui_text_width(label_font, &symbol) > rail_side * 0.62
+                {
                     symbol = symbol.chars().take(1).collect();
-                    symbol_cols = 1;
-                    symbol_pixel_width = cell_width as f32;
                 }
-                let label_fg = contrast_label_color(faded_tab_bg, sb.text_active);
-                let mut symbol_attrs = CellAttributes::default();
-                symbol_attrs
-                    .set_foreground(ColorAttribute::TrueColorWithDefaultFallback(
-                        label_fg.to_srgb(),
-                    ))
-                    .set_intensity(Intensity::Bold);
-                render_text(
-                    self,
+                let label_fg = match rail_colors.and_then(|colors| colors.fg) {
+                    Some(fg) => fg.mul_alpha(anim.enter),
+                    None => contrast_label_color(faded_tab_bg, sb.text_active),
+                };
+                self.paint_ui_text_centered(
                     layers,
+                    label_font,
                     &symbol,
-                    &symbol_attrs,
-                    rail_x + (rail_side - symbol_pixel_width) * 0.5,
-                    rail_y + tab_offset + (rail_side - cell_height as f32) * 0.5,
-                    symbol_pixel_width,
+                    rail_x + rail_side * 0.5,
+                    rail_y + tab_offset + rail_side * 0.5,
                     label_fg,
-                    faded_tab_bg,
                 )?;
                 // Agent status dot, tucked into the icon box's top corner on the
                 // side away from the active-tab rail so the two never collide.
@@ -15647,6 +15675,7 @@ impl crate::TermWindow {
             self.update_agent_herd_state();
         }
         self.sync_tab_groups();
+        self.sync_tab_colors();
         self.set_ui_area(crate::termwindow::tgz_ui_text::UiArea::Tabs);
         let rows = self.sidebar_rows();
 
@@ -15698,6 +15727,9 @@ impl crate::TermWindow {
         let row_content_w = content_w + reclaimed;
         let row_text_w = text_w + reclaimed;
         let row_text_x = text_x + (row_content_x - content_x);
+        // Tab ids by index, once per paint: a row's own colour is keyed by
+        // its tab.
+        let row_tab_ids = self.mux_tab_ids();
         for row in rows
             .into_iter()
             .skip(self.sidebar_scroll_offset)
@@ -15724,11 +15756,37 @@ impl crate::TermWindow {
                     use crate::termwindow::tgz_ui_text::{Align, UiFont};
                     let row_height = header_row_height;
                     let header_type = UIItemType::SidebarGroupHeader { group_idx };
-                    let header_hovered = hovered_item.as_ref() == Some(&header_type);
+                    let delete_type = UIItemType::SidebarGroupDelete { group_idx };
+                    let delete_hovered = hovered_item.as_ref() == Some(&delete_type);
+                    let header_hovered =
+                        hovered_item.as_ref() == Some(&header_type) || delete_hovered;
+                    let can_delete = {
+                        let groups = self.tab_groups.borrow();
+                        groups
+                            .groups()
+                            .get(group_idx)
+                            .is_some_and(|group| groups.can_delete(&group.id))
+                    };
                     let font = UiFont::SmallMedium;
                     // The label sits low in its row, close to the tabs it
                     // heads, so the space above it separates the groups.
                     let text_y = y + row_height as f32 - self.ui_line_height(font) - 3. * dpi_scale;
+                    // The × zone is reserved whether or not it shows, so the
+                    // name and "N waiting" never move under the pointer.
+                    let delete_x = row_content_x + row_content_w - CLOSE_ZONE_W;
+                    let delete_geometry = sidebar_close_geometry(
+                        cell_width as f32,
+                        cell_height as f32,
+                        row_height as f32,
+                        close_inset,
+                    );
+                    let row_text_w = if can_delete {
+                        (delete_x + delete_geometry.button_dx - GAP - row_text_x)
+                            .min(row_text_w)
+                            .max(0.)
+                    } else {
+                        row_text_w
+                    };
                     let fg = if header_hovered {
                         hover_fg
                     } else {
@@ -15755,23 +15813,51 @@ impl crate::TermWindow {
                     } else {
                         self.ui_text_width(UiFont::Small, &note) + 8. * dpi_scale
                     };
-                    let name_w = (row_text_w - chevron_w - note_w).max(0.);
+                    // The group's colour, as a dot before its name.
+                    let group_color = self
+                        .tab_groups
+                        .borrow()
+                        .groups()
+                        .get(group_idx)
+                        .map(|group| group.id.clone())
+                        .and_then(|id| self.sidebar_group_color(&id));
+                    let dot_w = match group_color {
+                        Some(color) => {
+                            let d = (7. * dpi_scale).round();
+                            let line_h = self.ui_line_height(font);
+                            self.sidebar_rounded_fill(
+                                layers,
+                                0,
+                                euclid::rect(
+                                    row_text_x + chevron_w,
+                                    text_y + (line_h - d) * 0.5,
+                                    d,
+                                    d,
+                                ),
+                                d * 0.5,
+                                color,
+                            )?;
+                            d + 5. * dpi_scale
+                        }
+                        None => 0.,
+                    };
+                    let name_w = (row_text_w - chevron_w - dot_w - note_w).max(0.);
                     self.paint_ui_text(
                         layers,
                         font,
                         &name,
-                        row_text_x + chevron_w,
+                        row_text_x + chevron_w + dot_w,
                         text_y,
                         name_w,
                         fg,
                         Align::Left,
                     )?;
-                    if !note.is_empty() && row_text_w > chevron_w + note_w {
+                    if !note.is_empty() && row_text_w > chevron_w + dot_w + note_w {
                         self.paint_ui_text(
                             layers,
                             UiFont::Small,
                             &note,
-                            row_text_x + chevron_w + name_w,
+                            row_text_x + chevron_w + dot_w + name_w,
                             text_y,
                             note_w,
                             sb.attention,
@@ -15785,6 +15871,49 @@ impl crate::TermWindow {
                         height: row_height,
                         item_type: header_type,
                     });
+                    // × removes the group; its tabs stay, in the group above.
+                    // Only on a hovered header, so a stray click on a quiet
+                    // header's right end still just folds it.
+                    if can_delete && header_hovered {
+                        let line_h = self.ui_line_height(font);
+                        let side = delete_geometry.side.min(line_h + 6. * dpi_scale);
+                        let button_x = delete_x
+                            + delete_geometry.button_dx
+                            + (delete_geometry.side - side) * 0.5;
+                        let button_y = text_y + (line_h - side) * 0.5;
+                        let pressed = delete_hovered && left_pressed;
+                        if delete_hovered {
+                            self.sidebar_rounded_fill(
+                                layers,
+                                1,
+                                euclid::rect(button_x, button_y, side, side),
+                                side * 0.38,
+                                lerp_rgba(surface, active_fg, if pressed { 0.38 } else { 0.22 }),
+                            )?;
+                        }
+                        let glyph_h = self.ui_line_height(UiFont::Regular);
+                        self.paint_ui_text(
+                            layers,
+                            UiFont::Regular,
+                            "\u{00d7}",
+                            button_x,
+                            button_y + (side - glyph_h) * 0.5 + if pressed { 1. } else { 0. },
+                            side,
+                            if delete_hovered {
+                                hover_fg
+                            } else {
+                                inactive_fg.mul_alpha(0.7)
+                            },
+                            Align::Center,
+                        )?;
+                        self.ui_items.push(UIItem {
+                            x: delete_x as usize,
+                            y: y as usize,
+                            width: CLOSE_ZONE_W as usize,
+                            height: row_height,
+                            item_type: delete_type,
+                        });
+                    }
                     y += row_height as f32 + GAP;
                     continue;
                 }
@@ -15853,6 +15982,22 @@ impl crate::TermWindow {
                     let indent = PANE_ROW_INDENT;
                     let row_x = item_x + indent;
                     let row_w = (item_w - indent).max(1.);
+                    // A pane row wears its tab's colour, as the tab row does.
+                    let tinted = Mux::get()
+                        .resolve_pane_id(pane_id)
+                        .and_then(|(_, _, tab)| self.sidebar_tab_row_colors(tab).bg);
+                    let (surface, active_fill, pressed_fill, hover_fill) = match tinted {
+                        Some(tint) => {
+                            let tint = opaque(tint);
+                            (
+                                opaque(lerp_rgba(surface, tint, TAB_TINT_REST)),
+                                opaque(lerp_rgba(surface, tint, TAB_TINT_ACTIVE)),
+                                opaque(lerp_rgba(surface, tint, TAB_TINT_PRESSED)),
+                                opaque(lerp_rgba(surface, tint, TAB_TINT_HOVER)),
+                            )
+                        }
+                        None => (surface, active_fill, pressed_fill, hover_fill),
+                    };
                     let row_bg = if active {
                         active_fill
                     } else if row_pressed {
@@ -15872,7 +16017,18 @@ impl crate::TermWindow {
                         .map(|state| self.agent_row_animation(pane_id, &state.status))
                         .unwrap_or_else(AgentRowAnimation::still);
                     let row_rect = euclid::rect(row_x, y + row_offset, row_w, row_height as f32);
-                    let row_filled = active || row_hovered || close_hovered;
+                    let row_filled = active || row_hovered || close_hovered || tinted.is_some();
+                    let (active_fg, inactive_fg, hover_fg) = match tinted {
+                        Some(_) => {
+                            let ground = opaque(row_bg);
+                            (
+                                crate::termwindow::tgz_tab_colors::auto_text(ground, active_fg),
+                                crate::termwindow::tgz_tab_colors::auto_text(ground, inactive_fg),
+                                crate::termwindow::tgz_tab_colors::auto_text(ground, hover_fg),
+                            )
+                        }
+                        None => (active_fg, inactive_fg, hover_fg),
+                    };
                     // The ring painters punch their own interior back out, so
                     // they need an opaque colour to punch with.
                     let ring_behind = if row_filled {
@@ -16097,6 +16253,26 @@ impl crate::TermWindow {
                 left_pressed && tab_hovered && self.pressed_ui_item.as_ref() == Some(&tab_type);
             let close_pressed =
                 left_pressed && close_hovered && self.pressed_ui_item.as_ref() == Some(&close_type);
+            // A colour of the tab's own or its group's tints every fill of
+            // this row; text and status colours are then re-picked against
+            // it below. Untouched rows keep the theme's values exactly.
+            let row_colors = row_tab_ids
+                .get(tab_idx)
+                .map(|tab| self.sidebar_tab_row_colors(*tab))
+                .filter(|colors| colors.bg.is_some() || colors.fg.is_some());
+            let tinted = row_colors.as_ref().and_then(|colors| colors.bg);
+            let (surface, active_fill, pressed_fill, hover_fill) = match tinted {
+                Some(tint) => {
+                    let tint = opaque(tint);
+                    (
+                        opaque(lerp_rgba(surface, tint, TAB_TINT_REST)),
+                        opaque(lerp_rgba(surface, tint, TAB_TINT_ACTIVE)),
+                        opaque(lerp_rgba(surface, tint, TAB_TINT_PRESSED)),
+                        opaque(lerp_rgba(surface, tint, TAB_TINT_HOVER)),
+                    )
+                }
+                None => (surface, active_fill, pressed_fill, hover_fill),
+            };
             let row_bg = if tab_dragging {
                 lerp_rgba(surface, active_fg, 0.20)
             } else if active {
@@ -16137,7 +16313,30 @@ impl crate::TermWindow {
             let fade = |color: LinearRgba| color.mul_alpha(anim.enter);
             let row_rect =
                 euclid::rect(item_x + slide_x, y + row_offset, item_w, row_height as f32);
-            let row_filled = active || tab_hovered || close_hovered || tab_dragging;
+            let row_filled =
+                active || tab_hovered || close_hovered || tab_dragging || tinted.is_some();
+            // What text and status colours on this row are measured against.
+            let row_ground = opaque(row_bg);
+            let (active_fg, inactive_fg, hover_fg) = match row_colors.as_ref() {
+                Some(crate::termwindow::tgz_tab_colors::RowColors { fg: Some(fg), .. }) => {
+                    (opaque(*fg), opaque(*fg), opaque(*fg))
+                }
+                Some(_) => (
+                    crate::termwindow::tgz_tab_colors::auto_text(row_ground, active_fg),
+                    crate::termwindow::tgz_tab_colors::auto_text(row_ground, inactive_fg),
+                    crate::termwindow::tgz_tab_colors::auto_text(row_ground, hover_fg),
+                ),
+                None => (active_fg, inactive_fg, hover_fg),
+            };
+            // Status colours that must stay visible on a tinted row.
+            let readable = |color: LinearRgba| match tinted {
+                Some(_) => crate::termwindow::tgz_tab_colors::readable_on(
+                    color,
+                    row_ground,
+                    TAB_TINT_STATUS_CONTRAST,
+                ),
+                None => color,
+            };
             // The ring painters punch their own interior back out, so they need
             // an opaque colour to punch with; only the flat fills and the text
             // ride the enter fade.
@@ -16161,7 +16360,10 @@ impl crate::TermWindow {
                     tab_row_radius,
                     dpi_scale.max(1.),
                     row_bg,
-                    fade(lerp_rgba(active_fill, sb.text_idle, ACTIVE_ROW_EDGE_MIX)),
+                    fade(match tinted {
+                        Some(_) => lerp_rgba(active_fill, active_fg, ACTIVE_ROW_EDGE_MIX),
+                        None => lerp_rgba(active_fill, sb.text_idle, ACTIVE_ROW_EDGE_MIX),
+                    }),
                 )?;
             } else if row_filled {
                 self.sidebar_rounded_fill(layers, 1, row_rect, tab_row_radius, row_bg)?;
@@ -16255,16 +16457,22 @@ impl crate::TermWindow {
                 _ => (None, None),
             };
             let ring_stroke_px = (2.5 * dpi_scale).max(2.);
-            let ring_track = fade(
-                self.user_chrome_color(|c| c.ring_track)
+            let ring_track = fade(match tinted {
+                // The track is the row's own colour a step toward its text,
+                // so it reads on any tint.
+                Some(_) => lerp_rgba(row_ground, active_fg, 0.25),
+                None => self
+                    .user_chrome_color(|c| c.ring_track)
                     .unwrap_or_else(|| lerp_rgba(surface, active_fg, 0.20)),
+            });
+            let ring_running = readable(
+                self.user_chrome_color(|c| c.ring_running)
+                    .unwrap_or(sb.ring.b),
             );
-            let ring_running = self
-                .user_chrome_color(|c| c.ring_running)
-                .unwrap_or(sb.ring.b);
-            let ring_waiting = self
-                .user_chrome_color(|c| c.ring_waiting)
-                .unwrap_or(sb.attention);
+            let ring_waiting = readable(
+                self.user_chrome_color(|c| c.ring_waiting)
+                    .unwrap_or(sb.attention),
+            );
             match agent.as_ref() {
                 Some(state) => {
                     let waiting = agent_waits_unseen;
@@ -16426,7 +16634,7 @@ impl crate::TermWindow {
                     text_top + line1_h,
                     left_w,
                     fade(if agent_waits_unseen {
-                        sb.attention
+                        readable(sb.attention)
                     } else {
                         meta_fg
                     }),
@@ -19158,6 +19366,7 @@ impl crate::TermWindow {
             || self.new_tab_menu.is_some()
             || self.close_tab_menu.is_some()
             || self.sidebar_context_menu.is_some()
+            || self.sidebar_swatch.is_some()
             || self.ssh_launch_menu.is_some()
             || self.usage_menu.is_some()
             || self
@@ -26767,6 +26976,8 @@ gemini is a constellation\n";
             vec![
                 CopyMenu,
                 TabNavigator,
+                TabColor,
+                TabTextColor,
                 CloseTab,
                 CloseTabsAbove,
                 CloseTabsBelow,
@@ -26778,6 +26989,8 @@ gemini is a constellation\n";
             vec![
                 CopyMenu,
                 TabNavigator,
+                TabColor,
+                TabTextColor,
                 CloseTab,
                 CloseTabsBelow,
                 CloseOtherTabs
@@ -26788,6 +27001,8 @@ gemini is a constellation\n";
             vec![
                 CopyMenu,
                 TabNavigator,
+                TabColor,
+                TabTextColor,
                 CloseTab,
                 CloseTabsAbove,
                 CloseOtherTabs
@@ -26795,7 +27010,7 @@ gemini is a constellation\n";
         );
         assert_eq!(
             context_actions(tab(0), 1),
-            vec![CopyMenu, TabNavigator, CloseTab]
+            vec![CopyMenu, TabNavigator, TabColor, TabTextColor, CloseTab]
         );
         // The tab was closed while the menu stood open.
         assert!(context_actions(tab(3), 3).is_empty());
