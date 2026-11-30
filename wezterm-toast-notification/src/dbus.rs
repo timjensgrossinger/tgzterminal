@@ -109,7 +109,7 @@ async fn show_notif_impl(
     let offer_action = supports_actions && (notif.url.is_some() || on_click.is_some());
 
     let mut hints = HashMap::new();
-    hints.insert("urgency", Value::U8(2 /* Critical */));
+    hints.insert("urgency", Value::U8(1 /* Normal */));
     let notification = proxy
         .notify(
             "wezterm",

@@ -6929,6 +6929,7 @@ name = "wezterm-blob-leases"
 version = "0.1.1"
 dependencies = [
  "getrandom 0.3.4",
+ "log",
  "serde",
  "sha2",
  "tempfile",
@@ -7249,7 +7250,7 @@ dependencies = [
  "wezterm-gui-subcommands",
  "wezterm-mux-server-impl",
  "wezterm-term",
- "winapi",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
