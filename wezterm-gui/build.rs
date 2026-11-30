@@ -1,3 +1,30 @@
+// Suppress warnings about `anyhow` going unused; the uses are target-specific.
+use anyhow as _;
+
+/// Returns the folder where cargo puts this profile's binaries,
+/// e.g. `target/release` or `target/<triple>/release`.
+///
+/// `OUT_DIR` is `<that folder>/build/<pkg>-<hash>/out`
+/// (or `.../build/<pkg>/<hash>/out` in newer cargo).
+/// So the folder is the parent of the nearest `build` ancestor.
+/// This works wherever the target directory is.
+#[cfg(any(windows, target_os = "macos"))]
+fn profile_output_dir() -> std::path::PathBuf {
+    let out_dir =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().map_or(false, |name| name == "build"))
+        .and_then(|build| build.parent())
+        .unwrap_or_else(|| {
+            panic!(
+                "OUT_DIR {} is not inside a build directory, expected `<profile>/build/.../out`",
+                out_dir.display()
+            )
+        })
+        .to_path_buf()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     experimental_tab_views();
@@ -7,20 +34,12 @@ fn main() {
         use anyhow::Context as _;
         use std::io::Write;
         use std::path::Path;
-        let profile = std::env::var("PROFILE").unwrap();
         let repo_dir = std::env::current_dir()
             .ok()
             .and_then(|cwd| cwd.parent().map(|p| p.to_path_buf()))
             .unwrap();
-        // OUT_DIR is <target>/<profile>/build/<pkg>-<hash>/out, so three
-        // levels up is <target>/<profile>: the directory the final exe and
-        // its sidecar DLLs live in. This honours --target-dir/CARGO_TARGET_DIR
-        // overrides, which a hard-coded repo-relative layout does not.
-        let exe_output_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap())
-            .ancestors()
-            .nth(3)
-            .expect("OUT_DIR has the standard <target>/<profile>/build/... layout")
-            .to_path_buf();
+        // Beside the programs, which load them from their own folder.
+        let exe_output_dir = profile_output_dir();
         let windows_dir = repo_dir.join("assets").join("windows");
 
         let conhost_dir = windows_dir.join("conhost");
@@ -188,7 +207,6 @@ END
     #[cfg(target_os = "macos")]
     {
         use anyhow::Context as _;
-        let profile = std::env::var("PROFILE").unwrap();
         let repo_dir = std::env::current_dir()
             .ok()
             .and_then(|cwd| cwd.parent().map(|p| p.to_path_buf()))
@@ -202,10 +220,8 @@ END
             .join("WezTerm.app")
             .join("Contents")
             .join("Info.plist");
-        let build_target_dir = std::env::var("CARGO_TARGET_DIR")
-            .and_then(|s| Ok(std::path::PathBuf::from(s)))
-            .unwrap_or(repo_dir.join("target").join(profile));
-        let dest_plist = build_target_dir.join("Info.plist");
+        // Beside the program, as a bundle has it beside its executable.
+        let dest_plist = profile_output_dir().join("Info.plist");
         println!("cargo:rerun-if-changed=assets/macos/WezTerm.app/Contents/Info.plist");
 
         std::fs::copy(&src_plist, &dest_plist)

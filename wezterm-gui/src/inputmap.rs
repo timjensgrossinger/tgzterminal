@@ -499,7 +499,7 @@ impl InputMap {
 
     pub fn show_keys(&self) {
         if let Some((key, mods, duration)) = &self.leader {
-            println!("Leader: {key:?} {mods:?} {duration:?}");
+            println!("Leader: {mods:?} {key:?} {duration:?}");
         }
 
         section_header("Default key table");
@@ -775,7 +775,7 @@ fn lua_key(key: &KeyCode, mods: Modifiers, action: &KeyAssignment) -> String {
 
     let mods = format!("{mods:?}").replace(" ", "");
 
-    format!("{{ key = {key}, mods = '{mods}', action = {action} }}")
+    format!("{{ mods = '{mods}', key = {key}, action = {action} }}")
 }
 
 /// An action as Lua that needs no `act` local, as the keys block writes it.
@@ -834,7 +834,8 @@ mod lua_key_entry_tests {
             Modifiers::SUPER | Modifiers::ALT,
             &KeyAssignment::ApplyPaneLayout(PaneLayout::Grid),
         );
-        assert!(entry.starts_with("{ key = '5', mods = '"), "{entry}");
+        assert!(entry.starts_with("{ mods = '"), "{entry}");
+        assert!(entry.contains("', key = '5', action = "), "{entry}");
         assert!(
             entry.ends_with("action = require('wezterm').action.ApplyPaneLayout 'Grid' }"),
             "{entry}"

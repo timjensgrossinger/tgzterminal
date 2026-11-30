@@ -18,7 +18,7 @@
 //!
 //! ```lua
 //! config.keys = config.keys or {}
-//! table.insert(config.keys, { key = '5', mods = 'SUPER|ALT', action = … }) -- tgz-key: ApplyPaneLayout(Grid)
+//! table.insert(config.keys, { mods = 'SUPER|ALT', key = '5', action = … }) -- tgz-key: ApplyPaneLayout(Grid)
 //! ```
 //!
 //! A setting the file computes (a function call, a conditional, two
