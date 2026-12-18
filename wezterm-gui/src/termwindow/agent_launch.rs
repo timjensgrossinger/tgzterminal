@@ -430,11 +430,15 @@ impl super::TermWindow {
     /// restored tabs in the order they were captured, and lets a split target
     /// the pane it was just given rather than whichever pane is active.
     ///
-    /// `skipped` is reported in the summary so a partial restore is visible
+    /// `skips` is reported in the summary so a partial restore is visible
     /// rather than looking like everything worked.
-    pub(crate) fn spawn_agent_layouts(&self, tabs: Vec<LayoutTree<SpawnCommand>>, skipped: usize) {
+    pub(crate) fn spawn_agent_layouts(
+        &self,
+        tabs: Vec<LayoutTree<SpawnCommand>>,
+        skips: RestoreSkips,
+    ) {
         if tabs.is_empty() {
-            notify_restore_outcome(0, skipped);
+            notify_restore_outcome(0, skips);
             return;
         }
         let size = self.terminal_size;
@@ -449,25 +453,90 @@ impl super::TermWindow {
                 restored += spawned;
                 failed += lost;
             }
-            notify_restore_outcome(restored, skipped + failed);
+            notify_restore_outcome(
+                restored,
+                RestoreSkips {
+                    failed: skips.failed + failed,
+                    ..skips
+                },
+            );
         })
         .detach();
     }
 }
 
 /// One toast for the whole batch — never one per session.
-fn notify_restore_outcome(restored: usize, unavailable: usize) {
-    let message = match (restored, unavailable) {
-        (0, 0) => return,
-        (0, _) => "No agent sessions could be reopened".to_string(),
+/// Why entries of a restore were not reopened, one count per reason, so the
+/// summary can say why instead of just how many.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RestoreSkips {
+    /// Running already, here or elsewhere on the machine.
+    pub running: usize,
+    /// Their agent is disabled in the config.
+    pub adapter_off: usize,
+    /// Past `restore_last_window_sessions`.
+    pub over_limit: usize,
+    /// A malformed session id, or a second copy of one already planned.
+    pub invalid: usize,
+    /// Their working directory no longer exists.
+    pub missing_dir: usize,
+    /// No resume command could be built for them.
+    pub no_resume: usize,
+    /// The spawn itself failed.
+    pub failed: usize,
+}
+
+impl RestoreSkips {
+    pub(crate) fn total(&self) -> usize {
+        self.running
+            + self.adapter_off
+            + self.over_limit
+            + self.invalid
+            + self.missing_dir
+            + self.no_resume
+            + self.failed
+    }
+
+    /// One short phrase per reason that applies, most common first.
+    fn reasons(&self) -> Vec<String> {
+        let mut reasons = vec![
+            (self.running, "still running", "still running"),
+            (self.missing_dir, "folder gone", "folders gone"),
+            (self.over_limit, "over the limit", "over the limit"),
+            (self.adapter_off, "agent disabled", "agents disabled"),
+            (self.no_resume, "can't be resumed", "can't be resumed"),
+            (self.failed, "failed to start", "failed to start"),
+            (self.invalid, "invalid", "invalid"),
+        ];
+        // Stable, so equal counts keep the order above.
+        reasons.sort_by(|a, b| b.0.cmp(&a.0));
+        reasons
+            .into_iter()
+            .filter(|(n, _, _)| *n > 0)
+            .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
+            .collect()
+    }
+}
+
+/// The summary toast's text.
+fn restore_outcome_message(restored: usize, skips: &RestoreSkips) -> String {
+    let reasons = skips.reasons().join(", ");
+    match (restored, skips.total()) {
+        (0, 0) => "Nothing to reopen".to_string(),
+        (0, _) => format!("No agent sessions could be reopened: {reasons}"),
         (n, 0) => format!("Reopened {n} agent session{}", plural(n)),
-        (n, u) => format!("Reopened {n} agent session{}, {u} unavailable", plural(n)),
-    };
+        (n, _) => format!("Reopened {n} agent session{}; {reasons}", plural(n)),
+    }
+}
+
+fn notify_restore_outcome(restored: usize, skips: RestoreSkips) {
+    // Reasons take longer to read than a bare count.
+    let timeout = if skips.total() == 0 { 2600 } else { 5000 };
     crate::termwindow::tgz_notify::status(wezterm_toast_notification::ToastNotification {
         title: "Agent restore".to_string(),
-        message,
+        message: restore_outcome_message(restored, &skips),
         url: None,
-        timeout: Some(std::time::Duration::from_millis(2600)),
+        timeout: Some(std::time::Duration::from_millis(timeout)),
     });
 }
 
@@ -482,6 +551,29 @@ fn plural(n: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_outcome_names_the_reasons() {
+        let none = RestoreSkips::default();
+        assert_eq!(restore_outcome_message(0, &none), "Nothing to reopen");
+        assert_eq!(
+            restore_outcome_message(1, &none),
+            "Reopened 1 agent session"
+        );
+        let skips = RestoreSkips {
+            running: 1,
+            missing_dir: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            restore_outcome_message(0, &skips),
+            "No agent sessions could be reopened: 2 folders gone, 1 still running"
+        );
+        assert_eq!(
+            restore_outcome_message(3, &skips),
+            "Reopened 3 agent sessions; 2 folders gone, 1 still running"
+        );
+    }
 
     fn geom(pane_id: PaneId, index: usize, w: usize, h: usize) -> PaneGeom {
         PaneGeom {

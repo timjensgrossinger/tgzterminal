@@ -5540,8 +5540,8 @@ fn restore_row_label(set: &tgz_last_session::LastWindowSet) -> String {
 struct RestorePlan {
     /// Sessions to spawn, in capture order.
     spawn: Vec<SnapshotSession>,
-    /// How many entries were dropped, for the summary toast.
-    skipped: usize,
+    /// Why the other entries were dropped, for the summary toast.
+    skips: agent_launch::RestoreSkips,
 }
 
 /// Decide which snapshot entries are worth spawning.
@@ -5559,17 +5559,22 @@ fn plan_session_restore(
     let mut planned = HashSet::new();
     for entry in entries {
         let key = (entry.adapter_id.clone(), entry.session_id.clone());
-        let usable = crate::agent_herd::sessions::session_id_is_sane(&entry.session_id)
-            && enabled_adapters.contains(&entry.adapter_id)
+        let skips = &mut plan.skips;
+        if !crate::agent_herd::sessions::session_id_is_sane(&entry.session_id) {
+            skips.invalid += 1;
+        } else if !enabled_adapters.contains(&entry.adapter_id) {
+            skips.adapter_off += 1;
+        } else if live.contains(&key) {
             // Already running — here, in another window, or in another process.
             // Restoring it again would point two agents at one transcript.
-            && !live.contains(&key)
-            && planned.insert(key);
-        if !usable || plan.spawn.len() >= cap {
-            plan.skipped += 1;
-            continue;
+            skips.running += 1;
+        } else if !planned.insert(key) {
+            skips.invalid += 1;
+        } else if plan.spawn.len() >= cap {
+            skips.over_limit += 1;
+        } else {
+            plan.spawn.push(entry.clone());
         }
-        plan.spawn.push(entry.clone());
     }
     plan
 }
@@ -8802,7 +8807,7 @@ impl crate::TermWindow {
             &enabled,
             self.agent_restore_limit(),
         );
-        let mut skipped = plan.skipped;
+        let mut skips = plan.skips;
         let mut spawns: HashMap<(String, String), SpawnCommand> =
             HashMap::with_capacity(plan.spawn.len());
         for entry in plan.spawn {
@@ -8832,7 +8837,7 @@ impl crate::TermWindow {
                             entry.session_id,
                             entry.cwd.display()
                         );
-                        skipped += 1;
+                        skips.missing_dir += 1;
                         continue;
                     }
                     log::info!(
@@ -8849,7 +8854,7 @@ impl crate::TermWindow {
                         entry.adapter_id,
                         entry.session_id
                     );
-                    skipped += 1;
+                    skips.no_resume += 1;
                 }
             }
         }
@@ -8864,7 +8869,7 @@ impl crate::TermWindow {
         if !tabs.is_empty() {
             self.last_window_sessions = None;
         }
-        self.spawn_agent_layouts(tabs, skipped);
+        self.spawn_agent_layouts(tabs, skips);
     }
 
     /// Build the spawn for a resume, or `None` when this session cannot be
@@ -22400,8 +22405,16 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
             vec!["good-one"],
             "already-live, disabled-adapter, hostile-id and duplicate entries all drop"
         );
-        // Every rejection is counted so the toast can be honest.
-        assert_eq!(plan.skipped, 4);
+        // Every rejection is counted, by reason, so the toast can be honest.
+        assert_eq!(
+            plan.skips,
+            agent_launch::RestoreSkips {
+                running: 1,
+                adapter_off: 1,
+                invalid: 2,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
@@ -22418,7 +22431,8 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
             vec!["id-0", "id-1"],
             "capture order is preserved, and the cap takes the first N"
         );
-        assert_eq!(plan.skipped, 4);
+        assert_eq!(plan.skips.over_limit, 4);
+        assert_eq!(plan.skips.total(), 4);
     }
 
     #[test]
@@ -22451,7 +22465,7 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         let entries = vec![snapshot("claude", "one", "/repo")];
         let plan = plan_session_restore(&entries, &HashSet::new(), &adapter_set(&["claude"]), 0);
         assert!(plan.spawn.is_empty());
-        assert_eq!(plan.skipped, 1);
+        assert_eq!(plan.skips.over_limit, 1);
     }
 
     #[test]
