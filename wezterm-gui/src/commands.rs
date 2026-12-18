@@ -968,6 +968,27 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             menubar: &[],
             icon: Some("md_view_dashboard"),
         },
+        SetTabColor(args) => CommandDef {
+            brief: match &args.color {
+                Some(color) => format!("Set tab colour to {color}").into(),
+                None => "Clear tab colour".into(),
+            },
+            doc: "Colours the active tab in the sidebar".into(),
+            keys: vec![],
+            args: &[ArgType::ActiveWindow],
+            menubar: &[],
+            icon: Some("md_palette"),
+        },
+        ShowTabColorPicker => CommandDef {
+            brief: "Tab colour…".into(),
+            doc: "Opens the colour grid for the active tab: arrow keys to move, \
+                  Enter to pick, Esc to cancel"
+                .into(),
+            keys: vec![(Modifiers::SUPER.union(Modifiers::SHIFT), "k".into())],
+            args: &[ArgType::ActiveWindow],
+            menubar: &[],
+            icon: Some("md_palette"),
+        },
         ShowPaneLayoutMenu => CommandDef {
             brief: "Pane layouts…".into(),
             doc: "Opens the menu of pane layout presets".into(),
@@ -2485,6 +2506,8 @@ fn compute_default_actions() -> Vec<KeyAssignment> {
         ShowNewTabMenu,
         ShowSessionsMenu,
         ShowUsageMenu,
+        ShowTabColorPicker,
+        SetTabColor(config::keyassignment::SetTabColor { color: None }),
         ResetTerminal,
         LeaveAlternateScreen,
         // ----------------- Edit

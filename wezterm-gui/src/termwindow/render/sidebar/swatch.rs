@@ -15,7 +15,7 @@ use crate::termwindow::tgz_tab_groups::GroupId;
 use crate::termwindow::{SwatchPopup, SwatchTarget, TermWindow, UIItem, UIItemType};
 use ::termwiz::input::KeyCode;
 use ::window::color::LinearRgba;
-use ::window::{Modifiers, RectF};
+use ::window::{Modifiers, RectF, WindowOps};
 use mux::tab::TabId;
 use mux::Mux;
 
@@ -111,6 +111,61 @@ impl TermWindow {
             highlighted,
             keyboard: false,
         });
+    }
+
+    /// `ShowTabColorPicker`: the grid for the active tab, opened under its
+    /// sidebar row, or mid-window when the row is not on screen. Starts with
+    /// the keyboard on the grid.
+    pub(crate) fn show_tab_color_picker(&mut self) {
+        let Some(tab) = self.active_tab_id() else {
+            return;
+        };
+        let row = self
+            .ui_items
+            .iter()
+            .find(|item| matches!(item.item_type, UIItemType::SidebarTab { active: true, .. }))
+            .map(|item| (item.x + item.width / 2, item.y + item.height));
+        let (x, y) = row.unwrap_or((
+            self.dimensions.pixel_width / 3,
+            self.dimensions.pixel_height / 4,
+        ));
+        self.open_sidebar_swatch(x, y, SwatchTarget::TabBg(tab));
+        if let Some(popup) = self.sidebar_swatch.as_mut() {
+            popup.keyboard = true;
+        }
+        if let Some(window) = self.window.as_ref() {
+            window.invalidate();
+        }
+    }
+
+    /// `SetTabColor`: colours the active tab, or clears its colour with
+    /// `None`. A value that is not a hex colour is logged and ignored.
+    pub(crate) fn set_active_tab_color(&mut self, color: Option<&str>) {
+        let Some(tab) = self.active_tab_id() else {
+            return;
+        };
+        let hex = match color {
+            None => None,
+            Some(color) => match crate::termwindow::tgz_tab_colors::parse_hex(color) {
+                Some(_) => Some(color.to_ascii_lowercase()),
+                None => {
+                    log::warn!("SetTabColor: {color:?} is not a #rrggbb colour");
+                    return;
+                }
+            },
+        };
+        self.apply_swatch(&SwatchTarget::TabBg(tab), hex);
+        if let Some(window) = self.window.as_ref() {
+            window.invalidate();
+        }
+    }
+
+    fn active_tab_id(&self) -> Option<TabId> {
+        Some(
+            Mux::get()
+                .get_active_tab_for_window(self.mux_window_id)?
+                .tab_id(),
+        )
     }
 
     /// The colour `target` has now, as `#rrggbb`.

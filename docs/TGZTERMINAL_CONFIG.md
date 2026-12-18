@@ -161,7 +161,8 @@ config.sidebar_scroll_bar = true
 
 ### Tab and group colours, group names
 
-These are set in the app, not in Lua, and kept in `tgz-ui-state.json`.
+These are set in the app and kept in `tgz-ui-state.json`. Tab colours can
+also be set from key bindings (see *From the keyboard* below).
 
 - **Rename any group**: right click a group header → *Rename group…*. A
   project group or "Other" keeps its folder as its identity and just shows
@@ -181,6 +182,18 @@ These are set in the app, not in Lua, and kept in `tgz-ui-state.json`.
   colour…* / *Text colour…*. A tab's own colour wins over its group's. Text
   left on *Auto (readable)* picks light or dark against the row; pick one
   yourself when Auto is not what you want.
+- **From the keyboard**: `CMD|SHIFT|k` (`ShowTabColorPicker`) opens the
+  picker for the active tab. `SetTabColor` colours it straight away, so you
+  can bind one key per colour:
+
+  ```lua
+  local act = wezterm.action
+  config.keys = {
+    { key = 'r', mods = 'CMD|ALT', action = act.SetTabColor { color = '#c0504d' } },
+    { key = 'b', mods = 'CMD|ALT', action = act.SetTabColor { color = '#4f81bd' } },
+    { key = '0', mods = 'CMD|ALT', action = act.SetTabColor {} }, -- clear
+  }
+  ```
 - The picker is the same 48-swatch grid as the Settings tab's colour fields.
   Hovering a swatch (or moving to it with the arrow keys) previews it on the
   row; `Enter` picks, `Esc` leaves everything as it was. *Default* removes the
@@ -1758,6 +1771,8 @@ first). Your own `config.keys` entries win over these.
 | `CustomizeSidebarButtons` | none | Rearrange the footer's buttons by dragging. |
 | `ShowSettings` | `CMD|,` | Opens the Settings tab. |
 | `ShowSshHostMenu` | `CMD|SHIFT|h` | Opens the SSH host menu, ready to type a filter. |
+| `ShowTabColorPicker` | `CMD|SHIFT|k` | Opens the colour picker for the active tab. |
+| `SetTabColor { color = '#rrggbb' }` | none | Colours the active tab; `SetTabColor {}` clears it. |
 | `CycleWaitingAgent` | `CMD|SHIFT|j` | Jumps to the next waiting agent; says so when none is waiting. |
 | `ActivateAgentSection` | `CTRL|SHIFT|a` | Keyboard navigation of the Agents section. |
 | `OpenFileBrowser`, `ToggleDiffPanel`, `ToggleSecureKeyboardEntry` | none | The view strip's Worktree, Changes and lock toggles. |

@@ -5992,6 +5992,8 @@ done
             BalancePanes => self.balance_panes(),
             ApplyPaneLayout(layout) => self.apply_pane_layout(*layout),
             ShowPaneLayoutMenu => self.show_pane_layout_menu(),
+            SetTabColor(args) => self.set_active_tab_color(args.color.as_deref()),
+            ShowTabColorPicker => self.show_tab_color_picker(),
             OpenPaneLayout(name) => self.open_user_pane_layout(name),
             PasteFrom(source) => {
                 self.paste_from_clipboard(pane, *source);

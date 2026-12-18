@@ -350,6 +350,14 @@ impl Default for PaneSelectMode {
     }
 }
 
+/// Arguments of `SetTabColor`.
+#[derive(Default, Debug, Clone, PartialEq, Eq, FromDynamic, ToDynamic)]
+pub struct SetTabColor {
+    /// `#rrggbb` (or `#rgb`); `None` clears the tab's own colour.
+    #[dynamic(default)]
+    pub color: Option<String>,
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq, FromDynamic, ToDynamic)]
 pub struct PaneSelectArguments {
     /// Overrides the main quick_select_alphabet config
@@ -739,6 +747,13 @@ pub enum KeyAssignment {
     ShowPaneLayoutMenu,
     /// Open the `tgz_layouts` entry of this name in a new tab (TGZTerminal).
     OpenPaneLayout(String),
+    /// Colour the active tab in the sidebar. `color` is `#rrggbb`; leave it
+    /// out to clear it, so the tab takes its group's colour again
+    /// (TGZTerminal).
+    SetTabColor(SetTabColor),
+    /// Open the colour grid for the active tab, as its right-click
+    /// "Tab colour…" does (TGZTerminal).
+    ShowTabColorPicker,
 }
 impl_lua_conversion_dynamic!(KeyAssignment);
 
