@@ -1261,8 +1261,9 @@ fn dirs_home() -> Option<PathBuf> {
 /// Handles the `.git`-as-a-file case so linked worktrees resolve to their own
 /// checkout rather than the parent repo — worktrees are separate spaces.
 ///
-/// TODO: once the concurrent `sidebar.rs` work lands, share that file's
-/// `find_git_branch` / `parse_git_head` instead of keeping two walkers.
+/// The sidebar's `find_vcs_head` walks the same way but also stops at an SVN
+/// working copy, which a project root deliberately ignores; for git the two
+/// always pick the same directory.
 pub fn project_root_for(dir: &Path) -> Option<PathBuf> {
     let mut dir = dir;
     loop {
