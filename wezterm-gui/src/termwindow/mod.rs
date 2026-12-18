@@ -449,6 +449,8 @@ pub enum FileTreeMenuAction {
     CopyPath,
     CopyRelativePath,
     PastePath,
+    /// Put the paths into the docked input strip of the target agent pane.
+    AddPathToInput,
     CdHere,
     NewFile,
     NewFolder,

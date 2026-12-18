@@ -608,6 +608,11 @@ menu offers what applies to all of them: reveal, the copies, paste and trash.
 Below the last row it offers New File/Folder, cd Here, Reveal and Copy Path
 for the top folder.
 
+- **Add Path to Input** appears when the pane the tree follows is an agent
+  and `rich_input.docked` is on. It opens that pane's docked input strip if
+  needed, adds the selected paths (Linux paths for a WSL pane; a path with
+  spaces in double quotes) and focuses the strip. Nothing is sent until you
+  press `Ctrl+Enter`.
 - **cd Here** types `cd -- <folder>` into the shell, quoted for it (also
   PowerShell and cmd). When the pane runs an agent instead, a new shell opens
   in that folder beside it rather than typing into the agent's prompt. A
@@ -2232,9 +2237,9 @@ insert plain text references (a path or the current selection) that remain
 visible and editable before you send. When the composer is closed, terminal
 input is unchanged.
 
-Context helpers for inserting a selected file path or Worktree path from the
-sidebar are planned for a later version; V1 covers working directory and
-terminal selection insertion.
+To add file paths from the Worktree panel, select them and pick **Add Path
+to Input** from its right-click menu (docked strip only; see *Right-click
+menu* in the Worktree section).
 
 ### Docked input strip (Warp-style)
 

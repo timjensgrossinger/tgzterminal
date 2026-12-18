@@ -423,16 +423,7 @@ impl crate::TermWindow {
         let distro = mux
             .get_domain(pane.domain_id())
             .and_then(|domain| wsl_paths::distro_for_domain(domain.domain_name(), &self.config));
-        let paths: Vec<String> = sources
-            .iter()
-            .map(|(rel, _)| {
-                let native = tree.abs_path(rel).to_string_lossy().to_string();
-                match distro.as_deref() {
-                    Some(distro) => wsl_paths::windows_to_wsl(&native, distro).unwrap_or(native),
-                    None => native,
-                }
-            })
-            .collect();
+        let paths = pane_paths(tree, sources, distro.as_deref());
         let shell = if distro.is_some() {
             ShellKind::Posix
         } else {
@@ -455,6 +446,25 @@ impl crate::TermWindow {
         if let Some(tab) = mux.get_active_tab_for_window(self.mux_window_id) {
             tab.set_active_pane(&pane);
         }
+    }
+
+    /// The absolute paths of `sources`, spelled the way `pane` sees them (a
+    /// WSL pane gets Linux paths). `None` when the tab has no tree.
+    pub(super) fn file_tree_paths_for_pane(
+        &self,
+        tab_id: TabId,
+        sources: &[(String, EntryKind)],
+        pane: &Arc<dyn Pane>,
+    ) -> Option<Vec<String>> {
+        let tree = self
+            .file_tree
+            .views
+            .get(&tab_id)
+            .and_then(|view| view.tree.as_ref())?;
+        let distro = Mux::get()
+            .get_domain(pane.domain_id())
+            .and_then(|domain| wsl_paths::distro_for_domain(domain.domain_name(), &self.config));
+        Some(pane_paths(tree, sources, distro.as_deref()))
     }
 
     /// Ask `message` in an overlay over the tab; `on_yes` runs on the GUI
@@ -759,4 +769,19 @@ pub(super) fn file_tree_toast(title: &str, message: String) {
         url: None,
         timeout: Some(Duration::from_millis(4000)),
     });
+}
+
+/// The absolute paths of `sources` under `tree`, translated into `distro`'s
+/// view when the pane runs in WSL.
+fn pane_paths(tree: &Tree, sources: &[(String, EntryKind)], distro: Option<&str>) -> Vec<String> {
+    sources
+        .iter()
+        .map(|(rel, _)| {
+            let native = tree.abs_path(rel).to_string_lossy().to_string();
+            match distro {
+                Some(distro) => wsl_paths::windows_to_wsl(&native, distro).unwrap_or(native),
+                None => native,
+            }
+        })
+        .collect()
 }

@@ -115,8 +115,9 @@ pub(super) fn insert_edit_row(rows: &mut Vec<Row>, edit: &EditState) {
 }
 
 /// The menu's rows for a right-click on `targets` (none: the empty area
-/// below the rows).
-fn menu_rows(targets: &[(String, EntryKind)]) -> Vec<(&'static str, Action, bool)> {
+/// below the rows). `to_input` offers adding the paths to the docked input
+/// strip, when the panel's pane is an agent that can have one.
+fn menu_rows(targets: &[(String, EntryKind)], to_input: bool) -> Vec<(&'static str, Action, bool)> {
     let reveal = if cfg!(target_os = "macos") {
         "Reveal in Finder"
     } else if cfg!(windows) {
@@ -146,6 +147,9 @@ fn menu_rows(targets: &[(String, EntryKind)]) -> Vec<(&'static str, Action, bool
     rows.push(("Copy Path", Action::CopyPath, true));
     rows.push(("Copy Relative Path", Action::CopyRelativePath, false));
     rows.push(("Paste Path into Shell", Action::PastePath, false));
+    if to_input {
+        rows.push(("Add Path to Input", Action::AddPathToInput, false));
+    }
     if one_file || one_dir {
         rows.push(("cd Here", Action::CdHere, false));
         rows.push(("New File\u{2026}", Action::NewFile, true));
@@ -154,6 +158,28 @@ fn menu_rows(targets: &[(String, EntryKind)]) -> Vec<(&'static str, Action, bool
     }
     rows.push(("Move to Trash", Action::Trash, !(one_file || one_dir)));
     rows
+}
+
+/// The text that adds `paths` to an input buffer holding `existing`: one
+/// path per word, a path with whitespace in double quotes, a space before it
+/// when the buffer does not end in one, and a space after so typing goes on.
+fn input_path_text(existing: &str, paths: &[String]) -> String {
+    let words: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            if path.chars().any(char::is_whitespace) {
+                format!("\"{path}\"")
+            } else {
+                path.clone()
+            }
+        })
+        .collect();
+    let lead = if existing.is_empty() || existing.ends_with(char::is_whitespace) {
+        ""
+    } else {
+        " "
+    };
+    format!("{lead}{} ", words.join(" "))
 }
 
 pub(super) struct MenuState {
@@ -172,6 +198,11 @@ impl crate::TermWindow {
         let Some(tab_id) = self.file_tree_active_tab() else {
             return;
         };
+        let to_input = self.config.rich_input.enabled
+            && self.config.rich_input.docked
+            && self
+                .file_tree_target(tab_id)
+                .is_some_and(|pane| self.pane_is_agent(&pane));
         let Some(view) = self.file_tree.views.get_mut(&tab_id) else {
             return;
         };
@@ -191,7 +222,7 @@ impl crate::TermWindow {
             tab_id,
             x: event.coords.x as f32,
             y: event.coords.y as f32,
-            rows: menu_rows(&targets),
+            rows: menu_rows(&targets, to_input),
             targets,
         });
     }
@@ -313,6 +344,11 @@ impl crate::TermWindow {
                     self.file_tree_paste_paths(tab_id, &targets, target.pane_id());
                 }
             }
+            Action::AddPathToInput => {
+                if let Some(target) = self.file_tree_target(tab_id) {
+                    self.file_tree_add_paths_to_input(tab_id, &targets, target);
+                }
+            }
             Action::CdHere => {
                 let dir = match targets.first() {
                     Some((rel, EntryKind::Dir)) => rel.clone(),
@@ -334,6 +370,33 @@ impl crate::TermWindow {
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
         }
+    }
+
+    /// Add the paths of `targets` to the docked input strip of `pane`, an
+    /// agent pane, opening the strip if needed and focusing it so the user
+    /// can keep typing. Nothing reaches the agent until the user sends.
+    fn file_tree_add_paths_to_input(
+        &mut self,
+        tab_id: TabId,
+        targets: &[(String, EntryKind)],
+        pane: Arc<dyn Pane>,
+    ) {
+        let Some(paths) = self.file_tree_paths_for_pane(tab_id, targets, &pane) else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(tab) = Mux::get().get_active_tab_for_window(self.mux_window_id) {
+            tab.set_active_pane(&pane);
+        }
+        if !self.docked_input.enabled_panes.contains(&pane.pane_id()) {
+            self.toggle_docked_input_pane(pane.pane_id());
+        }
+        self.docked_input.focused = true;
+        self.file_tree.focused = false;
+        let text = input_path_text(&self.docked_input.buffer.text(), &paths);
+        self.docked_input_insert_str(&text);
     }
 
     /// Type a `cd` to `dir` into the target shell, or, when an agent runs
@@ -774,7 +837,7 @@ mod tests {
     #[test]
     fn the_menu_fits_what_was_clicked() {
         let actions = |targets: &[(String, EntryKind)]| -> Vec<Action> {
-            menu_rows(targets)
+            menu_rows(targets, false)
                 .into_iter()
                 .map(|(_, action, _)| action)
                 .collect()
@@ -792,5 +855,24 @@ mod tests {
         let empty = actions(&[]);
         assert_eq!(empty[0], Action::NewFile);
         assert!(!empty.contains(&Action::Trash));
+        assert!(!actions(&file).contains(&Action::AddPathToInput));
+        let to_input = |targets: &[(String, EntryKind)]| {
+            menu_rows(targets, true)
+                .iter()
+                .any(|(_, action, _)| *action == Action::AddPathToInput)
+        };
+        assert!(to_input(&file));
+        assert!(!to_input(&[]), "the empty area has no paths to add");
+    }
+
+    #[test]
+    fn paths_added_to_input_are_spaced_and_quoted() {
+        let paths = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(input_path_text("", &paths(&["/a/b.rs"])), "/a/b.rs ");
+        assert_eq!(
+            input_path_text("look at", &paths(&["/a", "/my dir/c"])),
+            " /a \"/my dir/c\" "
+        );
+        assert_eq!(input_path_text("see ", &paths(&["/a"])), "/a ");
     }
 }
