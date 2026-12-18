@@ -686,7 +686,7 @@ config.file_browser = {
 | `show_hidden` | bool | `true` | Show names starting with a dot in the panel. `.git`, `.svn` and `.hg` are never shown. |
 | `respect_gitignore` | bool | `true` | Leave out of the panel what `.gitignore`, `.ignore` and git's exclude files leave out. |
 | `editor_is_gui` | bool | `false` | `editor_command` opens its own window (VS Code, Notepad++): start it directly instead of in a split pane. Without `editor_command` the platform opener (`explorer.exe`, `start`) is always treated this way. |
-| `list_command` | list of string | `{ "find", ".", "-maxdepth", "3", "-type", "f" }` | Accepted by the schema but **not currently read by any code**. |
+| `list_command` | list of string | `{ "find", ".", "-maxdepth", "3", "-type", "f" }` | **Deprecated**, does nothing. Setting it logs a deprecation warning; it will be removed in a future release. |
 | `split_size_percent` | int | `30` | Clamped to `5..=95`. |
 | `shell` | string | `"Auto"` | Which shell runs the picker: `"Auto"` prefers the target pane's own distro, then Git Bash; `"Wsl"` always runs it inside WSL; `"GitBash"` demands Git for Windows. |
 | `wsl_distro` | string | unset | Distro for the picker when the target pane is not a WSL pane. Falls back to `agent_ui.launcher.wsl_distro`, then nothing (Git Bash is required). |
@@ -2945,8 +2945,7 @@ you are not left hunting for one.
 | Worktree picker behavior | `config.file_browser` — `shell` picks where the picker runs (`"Auto"` / `"Wsl"` / `"GitBash"`), `wsl_distro` names the distro when the target pane is not a WSL pane, `editor_command` opens selections, and `split_size_percent` sizes the split. The picker's internal script, its cache location and the fzf fallback prompt are not configurable. |
 | Worktree panel behavior | `ui`, `width_px`, `show_hidden`, `respect_gitignore`, `editor_command`, `editor_placement` and `reuse_editor_pane`, plus the `file-tree-open-file` event. The panel docks on the left, the editor split goes to the right of the shell pane at 50%, the panel re-reads every 2 seconds, the filter searches at most 200,000 files and shows 500 matches, the preview reads 2,000 lines / 128 KB, and the panel's keys and menu are fixed; none of these are configurable. |
 
-One key is accepted by the schema but currently read by no code:
-`file_browser.list_command`.
+`file_browser.list_command` is deprecated and does nothing.
 
 
 ## Notifications

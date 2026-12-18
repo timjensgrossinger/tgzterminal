@@ -559,8 +559,12 @@ pub struct FileBrowserConfig {
     #[dynamic(default)]
     pub editor_is_gui: bool,
 
-    /// Command used to list selectable files.
-    #[dynamic(default = "default_file_browser_list_command")]
+    /// Never read: the picker lists files itself. Kept so configs that set
+    /// it still load, with a deprecation warning.
+    #[dynamic(
+        default = "default_file_browser_list_command",
+        deprecated = "this option no longer does anything and will be removed in a future release"
+    )]
     pub list_command: Vec<String>,
 
     /// Percentage of the window assigned to the browser split.
@@ -5348,6 +5352,21 @@ mod agent_ui_tests {
         )
         .unwrap();
         assert_eq!(launcher.resume_menu_max_age_days, 30);
+    }
+
+    #[test]
+    fn deprecated_file_browser_list_command_still_loads() {
+        use wezterm_dynamic::{FromDynamic, Value};
+
+        let mut table = std::collections::BTreeMap::new();
+        table.insert(
+            Value::String("list_command".to_string()),
+            Value::Array(vec![Value::String("fd".to_string())].into()),
+        );
+        // A config written before the key went dead must keep loading.
+        let browser =
+            FileBrowserConfig::from_dynamic(&Value::Object(table.into()), Default::default());
+        assert!(browser.is_ok());
     }
 
     #[test]

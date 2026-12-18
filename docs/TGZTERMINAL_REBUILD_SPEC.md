@@ -60,7 +60,6 @@ Visual direction:
 The rebuild includes a file browser pane controlled by public configuration:
 
 - editor command
-- list command
 - split size
 - reuse-editor-pane toggle
 
