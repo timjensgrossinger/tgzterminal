@@ -345,7 +345,7 @@ impl crate::TermWindow {
         if event.kind == WMEK::Press(MousePress::Right) {
             return;
         }
-        let WMEK::VertWheel(amount) = event.kind else {
+        let WMEK::VertScrollLines(amount) = event.kind else {
             return self.mouse_event_file_tree(None, event, context);
         };
         let Some(tab_id) = self.file_tree_active_tab() else {

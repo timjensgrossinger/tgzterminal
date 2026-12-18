@@ -1318,8 +1318,8 @@ impl crate::TermWindow {
         // Sideways: a horizontal wheel, or Shift + wheel for a mouse that
         // has none. Only when lines scroll sideways at all.
         let sideways = match event.kind {
-            WMEK::HorzWheel(amount) => Some(amount),
-            WMEK::VertWheel(amount) if event.modifiers.contains(KeyModifiers::SHIFT) => {
+            WMEK::HorzScrollCols(amount) => Some(amount),
+            WMEK::VertScrollLines(amount) if event.modifiers.contains(KeyModifiers::SHIFT) => {
                 Some(amount)
             }
             _ => None,
@@ -1337,7 +1337,7 @@ impl crate::TermWindow {
                 return;
             }
         }
-        if let WMEK::VertWheel(amount) = event.kind {
+        if let WMEK::VertScrollLines(amount) = event.kind {
             let visible = self.diff_panel.visible_rows.get();
             let max_scroll = self.diff_panel.max_scroll.get();
             if let Some(view) = self.diff_panel.views.get_mut(&tab_id) {

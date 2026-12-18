@@ -1504,7 +1504,7 @@ impl crate::TermWindow {
         let Some(tab_id) = self.file_tree_active_tab() else {
             return;
         };
-        if let WMEK::VertWheel(amount) = event.kind {
+        if let WMEK::VertScrollLines(amount) = event.kind {
             let visible = self.file_tree.visible_rows.get();
             if let Some(view) = self.file_tree.views.get_mut(&tab_id) {
                 let next = crate::diff_panel::view::scrolled(

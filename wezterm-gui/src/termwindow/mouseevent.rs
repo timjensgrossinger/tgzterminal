@@ -940,19 +940,20 @@ impl super::TermWindow {
         }
         let is_left_press = event.kind == WMEK::Press(MousePress::Left);
         self.last_ui_item.replace(item.clone());
-        if matches!(event.kind, WMEK::VertWheel(_) | WMEK::HorzWheel(_))
-            && matches!(
-                item.item_type,
-                UIItemType::SidebarAgentSectionHeader
-                    | UIItemType::SidebarAgentRow { .. }
-                    | UIItemType::SidebarAgentRowChevron { .. }
-                    | UIItemType::SidebarAgentAction { .. }
-            )
-        {
+        if matches!(
+            event.kind,
+            WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
+        ) && matches!(
+            item.item_type,
+            UIItemType::SidebarAgentSectionHeader
+                | UIItemType::SidebarAgentRow { .. }
+                | UIItemType::SidebarAgentRowChevron { .. }
+                | UIItemType::SidebarAgentAction { .. }
+        ) {
             self.mouse_event_sidebar_agent_section_wheel(event, context);
             return;
         }
-        if let WMEK::VertWheel(n) = event.kind {
+        if let WMEK::VertScrollLines(n) = event.kind {
             if Self::is_session_dropdown_item(&item.item_type)
                 && (self.sessions_menu.is_some()
                     || self.agent_launch_menu.is_some()
@@ -2177,7 +2178,7 @@ impl super::TermWindow {
                 self.open_sidebar_context_menu(SidebarContextMenuKind::Tab { tab_idx }, &event);
                 context.invalidate();
             }
-            WMEK::VertWheel(n) => {
+            WMEK::VertScrollLines(n) => {
                 if self.scroll_sidebar_tabs(n.into()) {
                     context.invalidate();
                 } else if self.config.mouse_wheel_scrolls_tabs {
@@ -2191,7 +2192,7 @@ impl super::TermWindow {
     }
 
     fn mouse_event_sidebar_tab_list(&mut self, event: MouseEvent, context: &dyn WindowOps) {
-        if let WMEK::VertWheel(n) = event.kind {
+        if let WMEK::VertScrollLines(n) = event.kind {
             if self.scroll_sidebar_tabs(n.into()) {
                 context.invalidate();
             }
@@ -2231,7 +2232,7 @@ impl super::TermWindow {
                     context.invalidate();
                 }
             }
-            WMEK::VertWheel(n) => {
+            WMEK::VertScrollLines(n) => {
                 if self.scroll_sidebar_tabs(n.into()) {
                     context.invalidate();
                 }
@@ -2253,7 +2254,7 @@ impl super::TermWindow {
                 self.pressed_ui_item.replace(item.item_type.clone());
                 self.dragging.replace((item, event));
             }
-            WMEK::VertWheel(n) => {
+            WMEK::VertScrollLines(n) => {
                 if self.scroll_sidebar_tabs(n.into()) {
                     context.invalidate();
                 }
@@ -3311,7 +3312,7 @@ impl super::TermWindow {
                 | TabBarItem::Tab { .. }
                 | TabBarItem::NewTabButton { .. } => {}
             },
-            WMEK::VertWheel(n) => {
+            WMEK::VertScrollLines(n) => {
                 if self.config.mouse_wheel_scrolls_tabs {
                     self.activate_tab_relative(if n < 1 { 1 } else { -1 }, true)
                         .ok();
@@ -3452,8 +3453,8 @@ impl super::TermWindow {
                                 context.invalidate();
                             }
                         }
-                        WMEK::Release(_) | WMEK::HorzWheel(_) => {}
-                        WMEK::VertWheel(_) => {
+                        WMEK::Release(_) | WMEK::HorzScrollCols(_) => {}
+                        WMEK::VertScrollLines(_) => {
                             // Let wheel events route to the hovered pane,
                             // even if it doesn't have focus
                             pane = Arc::clone(&pos.pane);
@@ -3512,7 +3513,10 @@ impl super::TermWindow {
         }
 
         let allow_action = if self.is_click_to_focus_window || !is_focused {
-            matches!(&event.kind, WMEK::VertWheel(_) | WMEK::HorzWheel(_))
+            matches!(
+                &event.kind,
+                WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
+            )
         } else {
             true
         };
@@ -3660,26 +3664,28 @@ impl super::TermWindow {
                     None
                 }
             }
-            WMEK::VertWheel(amount) => Some(match *amount {
+            WMEK::VertScrollLines(amount) => Some(match *amount {
                 0 => return,
                 1.. => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelUp(*amount as usize),
+                    button: MouseButton::WheelUp(amount.unsigned_abs() as usize),
                 },
+                // Wheel buttons take a magnitude; the sign only picks the direction.
                 _ => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelDown(-amount as usize),
+                    button: MouseButton::WheelDown(amount.unsigned_abs() as usize),
                 },
             }),
-            WMEK::HorzWheel(amount) => Some(match *amount {
+            WMEK::HorzScrollCols(amount) => Some(match *amount {
                 0 => return,
                 1.. => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelLeft(*amount as usize),
+                    button: MouseButton::WheelLeft(amount.unsigned_abs() as usize),
                 },
+                // Wheel buttons take a magnitude; the sign only picks the direction.
                 _ => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelRight(-amount as usize),
+                    button: MouseButton::WheelRight(amount.unsigned_abs() as usize),
                 },
             }),
         };
@@ -3694,8 +3700,10 @@ impl super::TermWindow {
                 // scrolling. Switch back first so everything below -- mouse
                 // reporting, the alt-screen binding filter -- sees the primary
                 // screen and the wheel scrolls the scrollback.
-                if matches!(event.kind, WMEK::VertWheel(_) | WMEK::HorzWheel(_))
-                    && self.config.heal_stranded_alt_screen
+                if matches!(
+                    event.kind,
+                    WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
+                ) && self.config.heal_stranded_alt_screen
                     && pane.alt_screen_is_stranded()
                 {
                     log::info!(
@@ -3779,7 +3787,7 @@ impl super::TermWindow {
         let mouse_event = wezterm_term::MouseEvent {
             kind: match event.kind {
                 WMEK::Move => TMEK::Move,
-                WMEK::VertWheel(_) | WMEK::HorzWheel(_) | WMEK::Press(_) => TMEK::Press,
+                WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_) | WMEK::Press(_) => TMEK::Press,
                 WMEK::Release(_) => TMEK::Release,
             },
             button: match event.kind {
@@ -3795,18 +3803,18 @@ impl super::TermWindow {
                         TMB::None
                     }
                 }
-                WMEK::VertWheel(amount) => {
+                WMEK::VertScrollLines(amount) => {
                     if amount > 0 {
-                        TMB::WheelUp(amount as usize)
+                        TMB::WheelUp(amount.unsigned_abs() as usize)
                     } else {
-                        TMB::WheelDown((-amount) as usize)
+                        TMB::WheelDown(amount.unsigned_abs() as usize)
                     }
                 }
-                WMEK::HorzWheel(amount) => {
+                WMEK::HorzScrollCols(amount) => {
                     if amount > 0 {
-                        TMB::WheelLeft(amount as usize)
+                        TMB::WheelLeft(amount.unsigned_abs() as usize)
                     } else {
-                        TMB::WheelRight((-amount) as usize)
+                        TMB::WheelRight(amount.unsigned_abs() as usize)
                     }
                 }
             },
@@ -4082,8 +4090,8 @@ impl super::TermWindow {
         context: &dyn WindowOps,
     ) {
         let amount = match event.kind {
-            WMEK::VertWheel(n) => n,
-            WMEK::HorzWheel(n) => n,
+            WMEK::VertScrollLines(n) => n,
+            WMEK::HorzScrollCols(n) => n,
             _ => return,
         };
         // `amount` is the lines-per-notch the OS reported; sign is wheel
