@@ -22,9 +22,10 @@ use crate::utilsprites::RenderMetrics;
 use config::keyassignment::{ClipboardPasteSource, KeyAssignment};
 use config::Dimension;
 use mux::pane::{CachePolicy, Pane, PaneId};
+use mux::Mux;
 use percent_encoding::percent_decode_str;
 use std::cell::{Ref, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use wezterm_font::LoadedFont;
@@ -290,8 +291,16 @@ fn history_recall_next(buffer: &mut ComposerBuffer, history: &[String], pos: &mu
 }
 
 /// Persistent, focusable input strip docked at the bottom of the active pane.
+///
+/// One strip is drawn, for the active pane, but every pane keeps its own
+/// draft: `buffer` belongs to `owner`, and the other panes' drafts wait in
+/// `drafts` until their pane is active again.
 pub struct DockedInput {
+    /// The draft of `owner`, the pane the strip last showed for.
     pub buffer: ComposerBuffer,
+    owner: Option<PaneId>,
+    /// Drafts and history positions of the other panes.
+    drafts: HashMap<PaneId, (ComposerBuffer, Option<usize>)>,
     /// When true, keystrokes are routed into the buffer instead of the pane.
     pub focused: bool,
     /// Panes for which the docked strip has been activated via the agent
@@ -308,10 +317,42 @@ impl DockedInput {
     pub fn new() -> Self {
         Self {
             buffer: ComposerBuffer::new(),
+            owner: None,
+            drafts: HashMap::new(),
             focused: false,
             enabled_panes: HashSet::new(),
             history_pos: None,
             max_visible_rows: 1,
+        }
+    }
+
+    /// Make `pane`'s draft the one being edited, putting the previous
+    /// owner's draft aside. Drafts of panes for which `live` is false are
+    /// dropped, and so are empty ones.
+    fn switch_to(&mut self, pane: Option<PaneId>, live: impl Fn(PaneId) -> bool) {
+        if pane == self.owner {
+            return;
+        }
+        let (buffer, history_pos) = pane
+            .and_then(|pane| self.drafts.remove(&pane))
+            .unwrap_or_else(|| (ComposerBuffer::new(), None));
+        let previous = std::mem::replace(&mut self.buffer, buffer);
+        let previous_pos = std::mem::replace(&mut self.history_pos, history_pos);
+        if let Some(owner) = self.owner {
+            if !previous.text().is_empty() {
+                self.drafts.insert(owner, (previous, previous_pos));
+            }
+        }
+        self.owner = pane;
+        self.drafts.retain(|pane, _| live(*pane));
+    }
+
+    /// Forget `pane`'s draft, for when its strip is switched off.
+    fn discard(&mut self, pane: PaneId) {
+        self.drafts.remove(&pane);
+        if self.owner == Some(pane) {
+            self.buffer.clear();
+            self.history_pos = None;
         }
     }
 }
@@ -809,6 +850,7 @@ impl TermWindow {
     pub fn toggle_docked_input_pane(&mut self, pane_id: PaneId) {
         if self.docked_input.enabled_panes.contains(&pane_id) {
             self.docked_input.enabled_panes.remove(&pane_id);
+            self.docked_input.discard(pane_id);
             self.docked_input.focused = false;
         } else {
             self.docked_input.enabled_panes.insert(pane_id);
@@ -876,8 +918,19 @@ impl TermWindow {
         Some(usable_bottom - strip_h)
     }
 
+    /// Point the docked buffer at the active pane's draft. Called before the
+    /// buffer is read, edited or painted, so a pane switch never lets one
+    /// pane's half-typed prompt follow the user into another pane.
+    pub fn docked_input_sync_pane(&mut self) {
+        let pane = self.get_active_pane_or_overlay().map(|pane| pane.pane_id());
+        let mux = Mux::get();
+        self.docked_input
+            .switch_to(pane, |id| mux.get_pane(id).is_some());
+    }
+
     /// Insert a (possibly composed/IME) string into the docked buffer.
     pub fn docked_input_insert_str(&mut self, s: &str) {
+        self.docked_input_sync_pane();
         self.docked_input.buffer.insert_text(s);
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
@@ -936,6 +989,7 @@ impl TermWindow {
         use ::termwiz::input::KeyCode as KC;
         use ::window::Modifiers as M;
 
+        self.docked_input_sync_pane();
         let ctrl = modifiers.contains(M::CTRL);
         let alt = modifiers.contains(M::ALT);
 
@@ -1005,6 +1059,7 @@ impl TermWindow {
         if strip_h <= 0.0 {
             return Ok(());
         }
+        self.docked_input_sync_pane();
 
         let font = self
             .fonts
@@ -1108,6 +1163,37 @@ mod tests {
 
     fn buffer() -> ComposerBuffer {
         ComposerBuffer::new()
+    }
+
+    #[test]
+    fn each_pane_keeps_its_own_docked_draft() {
+        let mut dock = DockedInput::new();
+        let all_live = |_| true;
+        dock.switch_to(Some(1), all_live);
+        dock.buffer.insert_text("for pane one");
+        dock.switch_to(Some(2), all_live);
+        assert_eq!(dock.buffer.text(), "", "a new pane starts empty");
+        dock.buffer.insert_text("for two");
+        dock.switch_to(Some(1), all_live);
+        assert_eq!(dock.buffer.text(), "for pane one");
+        dock.switch_to(Some(2), all_live);
+        assert_eq!(dock.buffer.text(), "for two");
+    }
+
+    #[test]
+    fn docked_drafts_of_closed_or_switched_off_panes_go() {
+        let mut dock = DockedInput::new();
+        dock.switch_to(Some(1), |_| true);
+        dock.buffer.insert_text("one");
+        dock.switch_to(Some(2), |_| true);
+        dock.buffer.insert_text("two");
+        // Pane 1 closed while pane 2 was active.
+        dock.switch_to(Some(3), |pane| pane != 1);
+        assert!(!dock.drafts.contains_key(&1));
+        assert!(dock.drafts.contains_key(&2));
+        dock.discard(2);
+        dock.switch_to(Some(2), |_| true);
+        assert_eq!(dock.buffer.text(), "");
     }
 
     #[test]

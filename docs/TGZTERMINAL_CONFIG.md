@@ -2275,8 +2275,10 @@ While the strip is shown:
   focus. While unfocused, terminal input is completely unchanged.
 
 The toolbelt requires `agent_ui.enabled` and `agent_ui.show_pane_toolbelt`
-(both on by default). Split panes: V1 shows a single strip that follows the
-active pane; independent per-pane strips inside splits are not yet supported.
+(both on by default). Split panes: one strip is drawn, across the bottom of
+the window, for the active pane, but each pane keeps its own draft and history
+position. Switching panes swaps the draft rather than carrying half-typed text
+into another agent; switching a pane's strip off discards its draft.
 
 While the strip is focused, a bound paste shortcut (`PasteFrom`, e.g. `Cmd+V`)
 pastes into the strip rather than the pane.

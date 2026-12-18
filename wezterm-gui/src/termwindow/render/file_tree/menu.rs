@@ -395,6 +395,7 @@ impl crate::TermWindow {
         }
         self.docked_input.focused = true;
         self.file_tree.focused = false;
+        self.docked_input_sync_pane();
         let text = input_path_text(&self.docked_input.buffer.text(), &paths);
         self.docked_input_insert_str(&text);
     }
