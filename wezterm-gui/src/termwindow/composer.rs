@@ -884,6 +884,34 @@ impl TermWindow {
         }
     }
 
+    /// Read the clipboard asynchronously and insert the result into the
+    /// docked buffer. Bound paste keys run before the strip sees the key, so
+    /// without this they would paste into the pane behind it.
+    ///
+    /// If the strip was closed while the read was in flight the text is
+    /// dropped rather than sent to the pane: the user aimed it at the strip.
+    pub fn docked_input_request_paste(&mut self, source: ClipboardPasteSource) {
+        let window = match self.window.as_ref() {
+            Some(w) => w.clone(),
+            None => return,
+        };
+        let clip = match source {
+            ClipboardPasteSource::Clipboard => Clipboard::Clipboard,
+            ClipboardPasteSource::PrimarySelection => Clipboard::PrimarySelection,
+        };
+        let future = window.get_clipboard(clip);
+        promise::spawn::spawn(async move {
+            if let Ok(text) = future.await {
+                window.notify(TermWindowNotif::Apply(Box::new(move |myself| {
+                    if myself.docked_input_active() {
+                        myself.docked_input_insert_str(&text);
+                    }
+                })));
+            }
+        })
+        .detach();
+    }
+
     fn docked_input_submit(&mut self) {
         let text = self.docked_input.buffer.text();
         if text.trim().is_empty() {

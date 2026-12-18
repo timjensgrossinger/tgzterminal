@@ -5998,7 +5998,11 @@ done
             ShowTabColorPicker => self.show_tab_color_picker(),
             OpenPaneLayout(name) => self.open_user_pane_layout(name),
             PasteFrom(source) => {
-                self.paste_from_clipboard(pane, *source);
+                if self.docked_input_focused() {
+                    self.docked_input_request_paste(*source);
+                } else {
+                    self.paste_from_clipboard(pane, *source);
+                }
             }
             ActivateTabRelative(n) => {
                 self.activate_tab_relative(*n, true)?;

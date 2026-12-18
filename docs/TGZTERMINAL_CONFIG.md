@@ -2273,9 +2273,8 @@ The toolbelt requires `agent_ui.enabled` and `agent_ui.show_pane_toolbelt`
 (both on by default). Split panes: V1 shows a single strip that follows the
 active pane; independent per-pane strips inside splits are not yet supported.
 
-Note: because bound key assignments are handled before the strip, a bound
-clipboard-paste shortcut still pastes into the pane rather than the strip while
-the strip is focused; use the overlay composer if you need paste-into-buffer.
+While the strip is focused, a bound paste shortcut (`PasteFrom`, e.g. `Cmd+V`)
+pastes into the strip rather than the pane.
 
 ## Changes Panel (diffs beside a pane)
 
