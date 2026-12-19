@@ -72,7 +72,7 @@ if [[ ! -f "$CACHED_BIN" ]]; then
   trap 'rm -rf "$TMP"' EXIT
 
   log "Downloading fzf ${FZF_VERSION} for ${OS}/${ARCH}"
-  curl -fsSL --retry 4 --retry-delay 5 "$URL" -o "$TMP/$ASSET"
+  curl -fsSL --connect-timeout 30 --retry 4 --retry-delay 5 "$URL" -o "$TMP/$ASSET"
 
   ACTUAL_SHA256=$(sha256_of "$TMP/$ASSET")
   if [[ "$ACTUAL_SHA256" != "$SHA256" ]]; then
@@ -84,7 +84,17 @@ if [[ ! -f "$CACHED_BIN" ]]; then
 
   mkdir -p "$TMP/extracted"
   case "$ASSET" in
-    *.zip) unzip -o -q "$TMP/$ASSET" -d "$TMP/extracted" ;;
+    *.zip)
+      # Runner images come and go with unzip (windows-2025 dropped it in
+      # 2026-12); 7z ships on the Windows runners, python3 on the rest.
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -o -q "$TMP/$ASSET" -d "$TMP/extracted"
+      elif command -v 7z >/dev/null 2>&1; then
+        7z x -y -o"$TMP/extracted" "$TMP/$ASSET" >/dev/null
+      else
+        python3 -m zipfile -e "$TMP/$ASSET" "$TMP/extracted"
+      fi
+      ;;
     *.tar.gz) tar -xzf "$TMP/$ASSET" -C "$TMP/extracted" ;;
   esac
 
