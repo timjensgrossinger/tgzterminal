@@ -134,6 +134,8 @@ config.sidebar_tab_title_source = "Title"
 config.sidebar_tab_metadata = { "GitBranch", "WorkingDirectory" }
 config.sidebar_tab_hover_details = false
 config.sidebar_scroll_bar = true
+config.sidebar_show_ports = true
+config.sidebar_show_pr_status = true
 ```
 
 | Key | Type | Default | Accepted values / notes |
@@ -158,6 +160,8 @@ config.sidebar_scroll_bar = true
 | `sidebar_tab_metadata` | list of enum | `{ "GitBranch", "WorkingDirectory" }` | Elements: `"GitBranch"`, `"WorkingDirectory"`. `"GitBranch"` is the nearest checkout's branch, **git or Subversion**: for an SVN working copy it is read from `.svn/wc.db` (no `svn` process) and named by the repository layout (`trunk`, the name after `branches/` or `tags/`, else the last path segment). `"WorkingDirectory"` is the folder's name, or `~` for a home folder. In a WSL pane without OSC 7 both follow the bound agent session's directory rather than the `wsl.exe` host's Windows home. |
 | `sidebar_tab_hover_details` | bool | `false` | Shows the metadata sub-line on the active/hovered row — **and makes every row two text lines tall** whether or not you hover, so fewer tabs fit on screen. |
 | `sidebar_scroll_bar` | bool | `true` | Slim tab-list scrollbar when the list overflows. Reserves a 30px gutter, which narrows every row's text budget. |
+| `sidebar_show_ports` | bool | `true` | Adds the TCP ports the tab's programs listen on to its metadata line (`:3000 :5173`, at most three, then `+N`). The tab's right-click menu gets an *Open localhost:&lt;port&gt;* row for each. Read every 5 seconds on a worker thread: `lsof` on macOS, `/proc` on Linux (`lsof` as a fallback), `netstat -ano` on Windows. A port is shown when a process in the tab's process tree owns it. A server inside WSL belongs to the distro, not to the pane's Windows process, so it is not shown. Also in Settings → Sidebar. |
+| `sidebar_show_pr_status` | bool | `true` | Adds the pull request of the tab's branch to its metadata line: `PR #12 open`, `draft`, `checks running`, `checks failing`, `merged` or `closed`. The tab's right-click menu gets *Open pull request #12*. Needs the GitHub CLI (`gh`) on PATH and logged in; without it nothing is shown and nothing runs. `gh pr view <branch>` runs on a worker thread, once a minute per repository and branch. Also in Settings → Sidebar. |
 
 ### Tab and group colours, group names
 
@@ -724,6 +728,7 @@ config.agent_ui = {
   show_sidebar_badges = true,
   show_pane_toolbelt = true,
   enable_control_actions = false,
+  auto_continue = false,
   detect_processes = true,
   copy_scrollback_lines = 20000,
   waiting_notification = false,
@@ -861,6 +866,12 @@ config.agent_ui = {
     resume_menu_max_age_days = 30, -- list sessions from the last N days; 0 = no limit
     resume_open_in = "NewTab", -- where a *resumed* session opens
     restore_last_window_sessions = 8, -- 0 hides the "Reopen last window" button
+    restore_shells = false, -- also reopen plain shell panes beside the agents
+    worktree = {
+      enabled = true,         -- "In new worktree" in each agent's launcher submenu
+      root = nil,             -- nil: beside the repo, in <repo>.worktrees/
+      branch_prefix = "agent/",
+    },
   },
 }
 
@@ -900,6 +911,7 @@ vendor-neutral agent.
 | `show_sidebar_badges` | bool | `true` | |
 | `show_pane_toolbelt` | bool | `true` | Whether the strip exists at all. The sidebar's wrench button (see [Moving and hiding the agent toolbelt](#moving-and-hiding-the-agent-toolbelt)) only shows while this is on. |
 | `enable_control_actions` | bool | `false` | Opt-in half of the control-action gate; see below. |
+| `auto_continue` | bool | `false` | When an agent's turn ends on a temporary API error, type `continue` into its pane. See [Auto-continue after API errors](#auto-continue-after-api-errors). Also in Settings → Agents. |
 | `show_stop` | bool | `true` | Show Stop in expanded herd rows when agent can be interrupted. |
 | `detect_processes` | bool | `true` | When off, only user vars identify an agent — no process, title or visible-text detection, and therefore no inferred status. |
 | `copy_scrollback_lines` | int | `20000` | Maximum **physical** rows a copy action reads, counted from the bottom of the pane buffer. Wrapped output costs several rows per logical line, which is why the previous `500` truncated real sessions. Clamped to 100000 rows per action. Lower it to capture less. |
@@ -1388,6 +1400,57 @@ asked, trimmed to ten words.
   safety cap on how many sessions are offered, whatever their age.
 - `restore_last_window_sessions` (default `8`, max `25`, `0` hides the button)
   caps how many sessions one restore click may bring back.
+- `restore_shells` (default `false`) also reopens the plain shell panes that
+  sat beside the agents, each in its domain and folder. See below.
+- `worktree.enabled` (default `true`) offers *In new worktree* for each agent.
+  See [Launching in a new worktree](#launching-in-a-new-worktree).
+
+#### Launching in a new worktree
+
+Each agent's launcher submenu has an *In new worktree* row under *Split pane*,
+*Fullscreen* and *New tab*. It opens a new tab whose first job is
+`git worktree add -b <branch> <folder>` for the repository the launch would
+otherwise start in (the active pane's folder, or its project root when
+*Project root* is ticked). The agent then starts inside the new folder.
+
+- The branch is `<branch_prefix><adapter>-<YYYYMMDD-HHMMSS>`, e.g.
+  `agent/claude-20261229-101500`. The prefix is cut down to characters that
+  are safe in a branch name; an unusable one falls back to `agent/`.
+- The folder is `<repo>.worktrees/<branch with / as ->` beside the repository,
+  or `<root>/<repo name>/…` when `worktree.root` is set (`~` allowed; the path
+  is read by the shell the agent runs in).
+- The tab is titled `<agent> · <branch>`.
+- The script runs in the new pane's own shell, so a WSL distro or SSH host
+  creates the worktree with its own `git`. On Windows the agent has to run in
+  WSL: the Windows shell has no POSIX `sh`, and the row says so instead of
+  launching.
+- If the folder is not in a git repository, or `git worktree add` fails, the
+  pane shows git's message and waits for Enter.
+
+A tab whose pane sits in a linked worktree gets *Remove worktree…* in its
+right-click menu. It runs `git worktree remove` in a new tab of the same
+domain, then deletes the branch only if it is merged (`git branch -d`). git
+refuses a worktree with uncommitted changes, and the tab says how to force it.
+The row refuses while something still runs in the tab, so an agent never loses
+its folder under it. The old tab closes, unless it is the window's last.
+
+#### Restoring shells too
+
+With `restore_shells = true`, the snapshot also records every other pane of a
+window that has agents: its domain and folder. *Reopen last session* then
+brings those panes back in the same tabs and splits as the agents, each
+running its domain's default shell. The row's label counts them:
+`Reopen last session (3 agents, 2 shells)`.
+
+- Shells are recorded only alongside agents. A window with no agents writes
+  nothing, as before, so shutting down never replaces the agents with shells.
+- A tab that held only shells is not reopened.
+- What ran in the pane is not restored, nor its scrollback: a shell starts in
+  the folder.
+- A shell whose folder is gone (checked for local and WSL panes), or whose
+  domain no longer exists, is left out and counted under "folder gone".
+- Builds from before this feature ignore the recorded shells and restore the
+  agents.
 
 #### Reopening the last session
 
@@ -1439,6 +1502,28 @@ file dropped into an agent's state directory cannot turn into a command-line
 flag. Because the argv still comes only from config and the row must be clicked,
 this action is not gated by `enable_control_actions` either — unlike the
 toolbelt's Resume button, whose session id *does* come from pane text.
+
+#### Auto-continue after API errors
+
+With `agent_ui.auto_continue = true`, an agent whose turn ended on a
+**temporary** API error gets `continue` typed into its pane (as a bracketed
+paste plus Enter, the same as the docked input sends). Retryable means
+overloaded (529), a server error (500, 502, 503, 504), a timeout, a dropped
+connection or a plain rate limit. A usage limit, a billing or authentication
+error, or a request the API refused (400, "prompt is too long") is never
+retried: it would fail the same way again.
+
+- The first retry waits 20 seconds, then 40, then 80. After three failures in a
+  row the agent is left to you, with one message saying so.
+- Each failure is answered once. The count starts again as soon as the turn
+  gets past the error or you type something yourself.
+- Claude Code only for now: it records failed requests in its transcript
+  (`isApiErrorMessage`). Other agents do not record them in a form that can be
+  read.
+- Typing into a pane is a control action, so it needs the same gate as Stop
+  and Resume: `enable_control_actions` (or the pane's
+  `agent.enable_control_actions` user var), and an agent identified by its
+  process or a user var, never by screen text alone.
 
 #### Finding agents that run inside WSL
 

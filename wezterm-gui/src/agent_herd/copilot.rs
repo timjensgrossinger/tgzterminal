@@ -96,6 +96,7 @@ impl SessionSource for CopilotDetector {
                         })
                         .unwrap_or(HerdStatus::Unknown);
                     sessions.push(VendorSession {
+                        retry_error: None,
                         origin: SessionOrigin::Host,
                         home: None,
                         pane_hint: None,
@@ -171,6 +172,7 @@ fn collect_state_sessions(home: &Path) -> Vec<VendorSession> {
         let activity =
             crate::agent_herd::sessions::activity_from_session_files(&events, &root, session_id);
         sessions.push(VendorSession {
+            retry_error: None,
             origin: SessionOrigin::Host,
             home: None,
             pane_hint: None,

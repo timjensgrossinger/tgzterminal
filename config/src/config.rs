@@ -2066,6 +2066,46 @@ pub struct AgentLauncherConfig {
     /// a new agent process, so the default is deliberately well under the cap.
     #[dynamic(default = "default_restore_last_window_sessions")]
     pub restore_last_window_sessions: u8,
+
+    /// Also reopen plain shell panes (their domain and folder) with the last
+    /// session's agents, in the same tabs and splits. Off by default: a
+    /// restore then reopens agents only, as before.
+    #[dynamic(default)]
+    pub restore_shells: bool,
+
+    /// "In new worktree" in each agent's launcher submenu.
+    #[dynamic(default)]
+    pub worktree: AgentWorktreeConfig,
+}
+
+/// Launching an agent on a branch of its own, in a new `git worktree`.
+#[derive(Debug, Clone, FromDynamic, ToDynamic)]
+pub struct AgentWorktreeConfig {
+    /// Offer "In new worktree" in each agent's launcher submenu.
+    #[dynamic(default = "default_true")]
+    pub enabled: bool,
+    /// Folder the worktrees go in, as seen by the shell the agent runs in
+    /// (`~` allowed). Each repository gets a subfolder named after it.
+    /// `nil` puts them beside the repository, in `<repo>.worktrees/`.
+    #[dynamic(default)]
+    pub root: Option<String>,
+    /// Start of every new branch's name; a timestamp completes it.
+    #[dynamic(default = "default_worktree_branch_prefix")]
+    pub branch_prefix: String,
+}
+
+pub fn default_worktree_branch_prefix() -> String {
+    "agent/".to_string()
+}
+
+impl Default for AgentWorktreeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            root: None,
+            branch_prefix: default_worktree_branch_prefix(),
+        }
+    }
 }
 
 pub fn default_prefer_wsl() -> bool {
@@ -2115,6 +2155,8 @@ impl Default for AgentLauncherConfig {
             resume_menu_max_age_days: default_resume_menu_max_age_days(),
             resume_open_in: default_resume_open_in(),
             restore_last_window_sessions: default_restore_last_window_sessions(),
+            restore_shells: false,
+            worktree: AgentWorktreeConfig::default(),
         }
     }
 }
@@ -2282,6 +2324,13 @@ pub struct AgentUiConfig {
     #[dynamic(default)]
     pub enable_control_actions: bool,
 
+    /// Type `continue` into an agent whose turn ended on a temporary API
+    /// error (overloaded, rate limited, a server error), a few times at most.
+    /// Needs `enable_control_actions` too, and an agent identified by its
+    /// process or a user var, never by screen text.
+    #[dynamic(default)]
+    pub auto_continue: bool,
+
     /// Show Stop in expanded herd rows when the agent can be interrupted.
     #[dynamic(default = "default_true")]
     pub show_stop: bool,
@@ -2433,6 +2482,7 @@ impl Default for AgentUiConfig {
             show_sidebar_badges: true,
             show_pane_toolbelt: true,
             enable_control_actions: false,
+            auto_continue: false,
             show_stop: true,
             detect_processes: true,
             copy_scrollback_lines: default_agent_copy_scrollback_lines(),
@@ -3053,6 +3103,16 @@ pub struct Config {
     /// If true, show extra details on sidebar tab hover.
     #[dynamic(default)]
     pub sidebar_tab_hover_details: bool,
+
+    /// Show the TCP ports a tab's programs listen on (`:3000`) on its sidebar
+    /// row; a click opens `http://localhost:<port>`.
+    #[dynamic(default = "default_true")]
+    pub sidebar_show_ports: bool,
+
+    /// Show the pull request of a tab's branch (open, draft, merged, checks
+    /// failing) on its sidebar row. Needs the GitHub CLI, `gh`, on PATH.
+    #[dynamic(default = "default_true")]
+    pub sidebar_show_pr_status: bool,
 
     /// If true, show a slim scrollbar for the sidebar tab list when tabs overflow.
     #[dynamic(default = "default_true")]
@@ -4937,6 +4997,21 @@ mod agent_ui_tests {
         assert!(section.show_tokens);
         assert!(section.show_quota);
         assert!(section.claude_usage_relay);
+    }
+
+    /// Worktree launch, port chips and PR status are on out of the box;
+    /// shell restore and auto-continue, which act on their own, are opt-in.
+    #[test]
+    fn new_feature_switches_default_as_documented() {
+        let config = Config::default_config();
+        let launcher = &config.agent_ui.launcher;
+        assert!(launcher.worktree.enabled);
+        assert_eq!(launcher.worktree.root, None);
+        assert_eq!(launcher.worktree.branch_prefix, "agent/");
+        assert!(!launcher.restore_shells);
+        assert!(!config.agent_ui.auto_continue);
+        assert!(config.sidebar_show_ports);
+        assert!(config.sidebar_show_pr_status);
     }
 
     /// Secure Keyboard Entry engages on password prompts unless the user

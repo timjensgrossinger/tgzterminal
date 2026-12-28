@@ -70,6 +70,7 @@ impl SessionSource for GeminiDetector {
                         })
                         .unwrap_or(HerdStatus::Unknown);
                     sessions.push(VendorSession {
+                        retry_error: None,
                         origin: SessionOrigin::Host,
                         home: None,
                         pane_hint: None,

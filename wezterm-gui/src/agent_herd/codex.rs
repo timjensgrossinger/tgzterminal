@@ -143,6 +143,7 @@ impl SessionSource for CodexDetector {
                         })
                         .unwrap_or(HerdStatus::Unknown);
                     sessions.push(VendorSession {
+                        retry_error: None,
                         origin: SessionOrigin::Host,
                         home: None,
                         pane_hint: None,
@@ -227,6 +228,7 @@ fn collect_rollout_sessions(home: &Path) -> Vec<VendorSession> {
             )
             .unwrap_or_default();
             sessions.push(VendorSession {
+                retry_error: None,
                 origin: SessionOrigin::Host,
                 home: None,
                 pane_hint: None,

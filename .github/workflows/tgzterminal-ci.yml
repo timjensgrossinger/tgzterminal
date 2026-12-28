@@ -81,6 +81,13 @@ jobs:
       - name: Test Worktree panel
         run: cargo test -p wezterm-gui file_tree
 
+      - name: Test worktree launch, tab ports and PR status, auto-continue
+        run: |
+          cargo test -p wezterm-gui termwindow::tgz_worktree
+          cargo test -p wezterm-gui termwindow::tgz_tab_status
+          cargo test -p wezterm-gui termwindow::tgz_auto_continue
+          cargo test -p wezterm-gui agent_herd::claude::retry_tests
+
       - name: Test updater asset matching
         run: cargo test -p wezterm-gui update::tests
 

@@ -436,9 +436,10 @@ impl super::TermWindow {
         &self,
         tabs: Vec<LayoutTree<SpawnCommand>>,
         skips: RestoreSkips,
+        shells: usize,
     ) {
         if tabs.is_empty() {
-            notify_restore_outcome(0, skips);
+            notify_restore_outcome(0, skips, 0);
             return;
         }
         let size = self.terminal_size;
@@ -453,12 +454,15 @@ impl super::TermWindow {
                 restored += spawned;
                 failed += lost;
             }
+            // Shells are spawned like agents; the toast counts them apart.
+            let shells = shells.min(restored);
             notify_restore_outcome(
-                restored,
+                restored - shells,
                 RestoreSkips {
                     failed: skips.failed + failed,
                     ..skips
                 },
+                shells,
             );
         })
         .detach();
@@ -529,12 +533,19 @@ fn restore_outcome_message(restored: usize, skips: &RestoreSkips) -> String {
     }
 }
 
-fn notify_restore_outcome(restored: usize, skips: RestoreSkips) {
+fn notify_restore_outcome(restored: usize, skips: RestoreSkips, shells: usize) {
     // Reasons take longer to read than a bare count.
     let timeout = if skips.total() == 0 { 2600 } else { 5000 };
     crate::termwindow::tgz_notify::status(wezterm_toast_notification::ToastNotification {
         title: "Agent restore".to_string(),
-        message: restore_outcome_message(restored, &skips),
+        message: match shells {
+            0 => restore_outcome_message(restored, &skips),
+            n => format!(
+                "{} (and {n} shell{})",
+                restore_outcome_message(restored, &skips),
+                plural(n)
+            ),
+        },
         url: None,
         timeout: Some(std::time::Duration::from_millis(timeout)),
     });

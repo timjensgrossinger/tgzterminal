@@ -1233,8 +1233,18 @@ impl super::TermWindow {
             UIItemType::SidebarAgentMenuTower => {
                 self.mouse_event_sidebar_agent_menu_tower(event, context);
             }
-            UIItemType::SidebarAgentMenuTarget { adapter_id, target } => {
-                self.mouse_event_sidebar_agent_menu_target(&adapter_id, target, event, context);
+            UIItemType::SidebarAgentMenuTarget {
+                adapter_id,
+                target,
+                worktree,
+            } => {
+                self.mouse_event_sidebar_agent_menu_target(
+                    &adapter_id,
+                    target,
+                    worktree,
+                    event,
+                    context,
+                );
             }
             UIItemType::SidebarAgentMenuResume => {
                 self.mouse_event_sidebar_agent_menu_resume(event, context);
@@ -1638,13 +1648,18 @@ impl super::TermWindow {
         &mut self,
         adapter_id: &str,
         target: config::AgentLaunchTarget,
+        worktree: bool,
         event: MouseEvent,
         context: &dyn WindowOps,
     ) {
         if event.kind == WMEK::Release(MousePress::Left) {
             self.agent_launch_menu = None;
             self.pressed_ui_item = None;
-            self.launch_agent_by_id(adapter_id, Some(target), false);
+            if worktree {
+                self.launch_agent_in_worktree_by_id(adapter_id);
+            } else {
+                self.launch_agent_by_id(adapter_id, Some(target), false);
+            }
         }
         context.invalidate();
     }
@@ -3927,6 +3942,17 @@ impl super::TermWindow {
             }
             (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::CloseTab) => {
                 self.close_specific_tab(tab_idx, true);
+            }
+            (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::RemoveWorktree) => {
+                self.remove_tab_worktree(tab_idx);
+            }
+            (SidebarContextMenuKind::Tab { .. }, SidebarContextAction::OpenPort(port)) => {
+                let _ = open_url(&format!("http://localhost:{port}"));
+            }
+            (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::OpenPullRequest) => {
+                if let Some(pr) = self.tab_ports_and_pr(tab_idx).1 {
+                    let _ = open_url(&pr.url);
+                }
             }
             (SidebarContextMenuKind::Tab { tab_idx }, SidebarContextAction::CloseTabsAbove) => {
                 self.close_tabs_above(tab_idx);

@@ -559,6 +559,80 @@ fn turn_state_from_line(line: &str) -> super::TurnState {
     }
 }
 
+/// The id of the transcript's last message when it is an API error worth
+/// retrying -- overloaded, a server error, a timeout, a dropped connection, a
+/// plain rate limit -- else `None`.
+///
+/// Claude Code records a failed request as an assistant message flagged
+/// `isApiErrorMessage`, whose text starts `API Error`. A usage limit, an
+/// authentication or billing problem, or a request the API refused will fail
+/// again however often it is retried, so those never qualify. The id (the
+/// record's `uuid`, else its timestamp) lets a caller retry each failure once.
+pub fn retryable_api_error_from_transcript(path: &Path) -> Option<String> {
+    retryable_api_error_from_line(&last_message_line(path)?)
+}
+
+pub(crate) fn retryable_api_error_from_line(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    if value.get("isApiErrorMessage").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let message = value.get("message")?;
+    if message.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+        return None;
+    }
+    let text: String = message
+        .get("content")
+        .and_then(|content| content.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.get("text").and_then(|v| v.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if !text.trim_start().starts_with("api error") || !api_error_is_retryable(&text) {
+        return None;
+    }
+    value
+        .get("uuid")
+        .or_else(|| value.get("timestamp"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// `text` is lower-case.
+fn api_error_is_retryable(text: &str) -> bool {
+    const NEVER: &[&str] = &[
+        "usage limit",
+        "credit balance",
+        "invalid_request",
+        "authentication",
+        "permission",
+        "prompt is too long",
+        "401",
+        "403",
+        "400",
+        "413",
+    ];
+    const RETRY: &[&str] = &[
+        "overloaded",
+        "529",
+        "500",
+        "502",
+        "503",
+        "504",
+        "internal server error",
+        "timed out",
+        "timeout",
+        "connection error",
+        "econnreset",
+        "socket hang up",
+        "rate_limit_error",
+    ];
+    !NEVER.iter().any(|needle| text.contains(needle))
+        && RETRY.iter().any(|needle| text.contains(needle))
+}
+
 /// Path to a session's own transcript.
 ///
 /// It sits beside the `<sessionId>/` directory that holds the subagent
@@ -1275,6 +1349,9 @@ impl crate::agent_herd::vendor::SessionSource for ClaudeDetector {
                     .as_deref()
                     .map(turn_state_from_transcript)
                     .unwrap_or_default();
+                let retry_error = transcript
+                    .as_deref()
+                    .and_then(retryable_api_error_from_transcript);
                 let name = session_name(transcript.as_deref(), s.name, s.name_is_derived);
                 let subagents = s.subagents;
                 let usage = transcript
@@ -1308,6 +1385,7 @@ impl crate::agent_herd::vendor::SessionSource for ClaudeDetector {
                     // carries no way to tell a stale `busy` from a live one, so
                     // the transcript's turn boundary is what can contradict it.
                     turn,
+                    retry_error,
                     blocked_reason: s.blocked_reason,
                     started_at: s.started_at,
                     status_changed_at: s.status_changed_at,
@@ -1385,5 +1463,61 @@ mod wsl_liveness_tests {
         let now = SystemTime::now();
         let modified = now + std::time::Duration::from_secs(120);
         assert!(wsl_session_is_fresh(modified, now));
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retryable_api_error_from_line as retry;
+
+    fn error_line(text: &str) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "uuid": "u-1",
+            "isApiErrorMessage": true,
+            "message": {
+                "role": "assistant",
+                "model": "<synthetic>",
+                "stop_reason": "stop_sequence",
+                "content": [{"type": "text", "text": text}]
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn temporary_failures_are_retryable() {
+        for text in [
+            r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            "API Error: 500 Internal server error",
+            "API Error: Request timed out.",
+            "API Error (Connection error.)",
+            r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}"#,
+        ] {
+            assert_eq!(retry(&error_line(text)).as_deref(), Some("u-1"), "{}", text);
+        }
+    }
+
+    #[test]
+    fn failures_that_repeat_are_not() {
+        for text in [
+            "API Error: Claude AI usage limit reached|1767000000",
+            r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}"#,
+            "API Error: 401 authentication_error",
+            "Credit balance is too low",
+        ] {
+            assert_eq!(retry(&error_line(text)), None, "{}", text);
+        }
+    }
+
+    #[test]
+    fn an_ordinary_answer_is_not_an_error() {
+        let line = serde_json::json!({
+            "uuid": "u-2",
+            "message": {"role": "assistant", "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "API Error: 529 is what you saw"}]}
+        })
+        .to_string();
+        assert_eq!(retry(&line), None);
     }
 }

@@ -157,6 +157,9 @@ pub struct VendorSession {
     /// Outranks `status` when it says the turn is over -- see
     /// [`super::TurnState`].
     pub turn: super::TurnState,
+    /// Set when the turn ended on a temporary API error: that failed
+    /// record's id, so each failure is retried at most once. Claude only.
+    pub retry_error: Option<String>,
     pub blocked_reason: Option<String>,
     pub started_at: Option<SystemTime>,
     pub status_changed_at: Option<SystemTime>,

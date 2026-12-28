@@ -4822,6 +4822,7 @@ fn window_agent_sessions(
                         .distro()
                         .map(str::to_string)
                         .or_else(|| pane_distro(pane_id)),
+                    domain: None,
                 },
             ))
         })
@@ -5003,18 +5004,18 @@ fn wsl_exec_start_dir(argv: &mut Vec<String>, cwd: Option<PathBuf>) -> Option<Pa
 /// The restore row's text, e.g. `"Reopen last session (7 agents, 2 windows)"`.
 ///
 /// Pure so the pluralisation is testable without a window.
-fn restore_row_label(set: &tgz_last_session::LastWindowSet) -> String {
-    let agents = set.sessions.len();
+fn restore_row_label(set: &tgz_last_session::LastWindowSet, with_shells: bool) -> String {
+    let agents = set.agent_count();
+    let shells = if with_shells { set.shell_count() } else { 0 };
     let plural = |n: usize| if n == 1 { "" } else { "s" };
-    if set.window_count <= 1 {
-        format!("Reopen last session ({agents} agent{})", plural(agents))
-    } else {
-        format!(
-            "Reopen last session ({agents} agent{}, {} windows)",
-            plural(agents),
-            set.window_count
-        )
+    let mut parts = vec![format!("{agents} agent{}", plural(agents))];
+    if shells > 0 {
+        parts.push(format!("{shells} shell{}", plural(shells)));
     }
+    if set.window_count > 1 {
+        parts.push(format!("{} windows", set.window_count));
+    }
+    format!("Reopen last session ({})", parts.join(", "))
 }
 
 /// What a restore click will actually do.
@@ -7913,6 +7914,172 @@ impl crate::TermWindow {
         );
     }
 
+    /// The active pane of tab `tab_idx`, with its domain name.
+    fn tab_active_pane_and_domain(&self, tab_idx: usize) -> Option<(Arc<dyn Pane>, String)> {
+        let mux = Mux::get();
+        let tab = mux
+            .get_window(self.mux_window_id)?
+            .get_tab_at_idx(tab_idx)
+            .cloned()?;
+        let pane = tab.get_active_pane()?;
+        let domain = mux.get_domain(pane.domain_id())?.domain_name().to_string();
+        Some((pane, domain))
+    }
+
+    /// The linked git worktree tab `tab_idx`'s active pane is in, when the
+    /// worktree feature is on and the pane runs a shell that can remove it.
+    /// Never blocks paint: a network path is probed off-thread.
+    pub(crate) fn tab_worktree_top(&self, tab_idx: usize) -> Option<PathBuf> {
+        if !self.config.agent_ui.launcher.worktree.enabled {
+            return None;
+        }
+        let (pane, domain) = self.tab_active_pane_and_domain(tab_idx)?;
+        if cfg!(windows) && domain == "local" {
+            return None;
+        }
+        let cwd = pane_working_dir(&pane)?;
+        vcs::probe_path_off_thread(
+            &vcs::WORKTREE_TOP_PROBES,
+            &cwd,
+            crate::termwindow::tgz_worktree::linked_worktree_top,
+        )
+    }
+
+    /// Remove the linked worktree tab `tab_idx` is in: `git worktree remove`
+    /// (which refuses uncommitted changes) runs in a new tab of the same
+    /// domain, and the old tab closes. Refused while the tab still runs
+    /// something, so an agent never loses its folder under it.
+    pub(crate) fn remove_tab_worktree(&mut self, tab_idx: usize) {
+        let Some(top) = self.tab_worktree_top(tab_idx) else {
+            return;
+        };
+        let mux = Mux::get();
+        let Some((tab, is_last_tab)) = mux.get_window(self.mux_window_id).and_then(|window| {
+            let tab = window.get_tab_at_idx(tab_idx).cloned()?;
+            Some((tab, window.count_tabs() <= 1))
+        }) else {
+            return;
+        };
+        if !tab.can_close_without_prompting(mux::pane::CloseReason::Tab) {
+            crate::termwindow::tgz_notify::status(wezterm_toast_notification::ToastNotification {
+                title: "Worktree".to_string(),
+                message: "Quit what is running in this tab first, then remove its worktree."
+                    .to_string(),
+                url: None,
+                timeout: Some(Duration::from_secs(5)),
+            });
+            return;
+        }
+        let Some((_, domain_name)) = self.tab_active_pane_and_domain(tab_idx) else {
+            return;
+        };
+        let domain = SpawnTabDomain::DomainName(domain_name);
+        let cwd = self.translate_cwd_for_domain(top, &domain);
+        log::info!("worktree remove: domain {domain:?}, cwd {cwd:?}");
+        self.spawn_agent(
+            SpawnCommand {
+                label: Some("Remove worktree".to_string()),
+                args: Some(crate::termwindow::tgz_worktree::remove_argv()),
+                cwd,
+                domain,
+                ..Default::default()
+            },
+            agent_launch::AgentPlacement::NewTab,
+        );
+        // The last tab stays: closing it would take the window with it.
+        if !is_last_tab {
+            mux.remove_tab(tab.tab_id());
+        }
+    }
+
+    /// [`Self::launch_agent_in_worktree`] for the adapter with this id.
+    pub fn launch_agent_in_worktree_by_id(&mut self, adapter_id: &str) {
+        let entry = self
+            .agent_launcher_entries()
+            .iter()
+            .find(|entry| entry.adapter_id == adapter_id)
+            .cloned();
+        if let Some(entry) = entry {
+            self.launch_agent_in_worktree(&entry);
+        }
+    }
+
+    /// Start a fresh agent in a new tab, on a new branch checked out in a new
+    /// `git worktree` of the repository the launch would otherwise start in.
+    ///
+    /// The worktree is made by a script that runs first in the new pane (see
+    /// `tgz_worktree`), so this blocks on nothing and works the same in a WSL
+    /// distro or over SSH. Same trust model as [`Self::launch_agent`]: argv
+    /// from config, a click to start it, and a branch name built here.
+    pub fn launch_agent_in_worktree(&mut self, entry: &AgentLauncherEntry) {
+        let settings = &self.config.agent_ui.launcher.worktree;
+        if !settings.enabled || entry.argv.is_empty() {
+            return;
+        }
+        let forced_local = self.agent_launch_forced_local();
+        let domain = self.agent_launch_domain(entry, forced_local);
+        let cwd = self.agent_launch_cwd(&domain, forced_local, &entry.argv);
+        let branch = crate::termwindow::tgz_worktree::branch_name(
+            &settings.branch_prefix,
+            &entry.adapter_id,
+            &crate::termwindow::tgz_worktree::branch_stamp_now(),
+        );
+        // On Windows only the local domain runs a Windows shell; WSL and SSH
+        // domains have `sh`. A `wsl.exe` launch is recognised from its argv.
+        let target_is_posix = !cfg!(windows) || !self.spawn_domain_is_local(&domain);
+        let Some(mut argv) = crate::termwindow::tgz_worktree::launch_argv(
+            &entry.argv,
+            &branch,
+            settings.root.as_deref(),
+            target_is_posix,
+        ) else {
+            crate::termwindow::tgz_notify::status(wezterm_toast_notification::ToastNotification {
+                title: "Worktree".to_string(),
+                message: "A new worktree needs a POSIX shell: launch the agent in WSL, \
+                          or on macOS or Linux."
+                    .to_string(),
+                url: None,
+                timeout: Some(Duration::from_secs(6)),
+            });
+            return;
+        };
+        let cwd = wsl_exec_start_dir(&mut argv, cwd);
+        let adapter = self.agent_adapter_config_by_id(Some(&entry.adapter_id));
+        let label = adapter
+            .as_ref()
+            .and_then(|adapter| adapter.tab_title.clone())
+            .unwrap_or_else(|| format!("{} agent", entry.label));
+        log::info!(
+            "worktree launch {}: branch {branch}, domain {domain:?}, cwd {cwd:?}",
+            entry.adapter_id
+        );
+        self.spawn_agent(
+            SpawnCommand {
+                label: Some(format!("{label} \u{b7} {branch}")),
+                args: Some(argv),
+                cwd,
+                domain,
+                ..Default::default()
+            },
+            agent_launch::AgentPlacement::NewTab,
+        );
+    }
+
+    /// Whether `domain` spawns on this machine's own shell, the `local`
+    /// domain, rather than in a WSL distro or on a remote host.
+    fn spawn_domain_is_local(&self, domain: &SpawnTabDomain) -> bool {
+        let mux = Mux::get();
+        let name = match domain {
+            SpawnTabDomain::DomainName(name) => Some(name.clone()),
+            SpawnTabDomain::DomainId(id) => mux
+                .get_domain(*id)
+                .map(|domain| domain.domain_name().to_string()),
+            SpawnTabDomain::CurrentPaneDomain => self.active_pane_domain_name(),
+            SpawnTabDomain::DefaultDomain => Some(mux.default_domain().domain_name().to_string()),
+        };
+        name.map_or(true, |name| name == "local")
+    }
+
     /// Resolve `agent_ui.launcher.open_in` (plus the Alt-click inversion or
     /// an explicit submenu override) into a concrete `AgentPlacement`,
     /// using the active tab's current panes for tiling geometry.
@@ -8265,9 +8432,14 @@ impl crate::TermWindow {
             .map(|(id, _)| id.clone())
             .collect();
 
+        // Shells are reopened beside the agents, outside the agent plan: they
+        // have no session to check and no cap of their own here.
+        let (shell_entries, agent_entries): (Vec<SnapshotSession>, Vec<SnapshotSession>) =
+            entries.sessions.iter().cloned().partition(|s| s.is_shell());
+
         // A restore that reopens nothing shows one toast and no reason; say per
         // entry why it was dropped, for whoever has to find out.
-        for entry in &entries.sessions {
+        for entry in &agent_entries {
             let key = (entry.adapter_id.clone(), entry.session_id.clone());
             if live.contains(&key) {
                 log::info!(
@@ -8283,12 +8455,8 @@ impl crate::TermWindow {
                 );
             }
         }
-        let plan = plan_session_restore(
-            &entries.sessions,
-            &live,
-            &enabled,
-            self.agent_restore_limit(),
-        );
+        let plan =
+            plan_session_restore(&agent_entries, &live, &enabled, self.agent_restore_limit());
         let mut skips = plan.skips;
         let mut spawns: HashMap<(String, String), SpawnCommand> =
             HashMap::with_capacity(plan.spawn.len());
@@ -8347,9 +8515,32 @@ impl crate::TermWindow {
             }
         }
 
+        let mut shells = 0usize;
+        if self.config.agent_ui.launcher.restore_shells {
+            for entry in shell_entries {
+                match self.shell_restore_spawn(&entry) {
+                    Some(spawn) => {
+                        spawns.insert((entry.adapter_id.clone(), entry.session_id.clone()), spawn);
+                        shells += 1;
+                    }
+                    None => skips.missing_dir += 1,
+                }
+            }
+        }
+
         // Put each spawn back where its session sat: dropped sessions leave
-        // their tab's split tree, which collapses around them.
-        let tabs = restore_tab_plans(&entries.tabs, spawns);
+        // their tab's split tree, which collapses around them. A tab of shells
+        // alone stays shut when none of its agents came back.
+        let tabs: Vec<_> = restore_tab_plans(&entries.tabs, spawns)
+            .into_iter()
+            .filter(|tab| tab.leaves().iter().any(|spawn| spawn.args.is_some()))
+            .collect();
+        let shells = shells.min(
+            tabs.iter()
+                .flat_map(|tab| tab.leaves())
+                .filter(|spawn| spawn.args.is_none())
+                .count(),
+        );
 
         // Only now is the offer spent. A double-click cannot restore twice
         // because the second click finds the row gone; a restore that produced
@@ -8357,7 +8548,36 @@ impl crate::TermWindow {
         if !tabs.is_empty() {
             self.last_window_sessions = None;
         }
-        self.spawn_agent_layouts(tabs, skips);
+        self.spawn_agent_layouts(tabs, skips, shells);
+    }
+
+    /// The spawn that reopens a recorded shell pane: its domain's default
+    /// program in its folder. `None` when the domain is gone or, for a folder
+    /// this machine can see (local or WSL), the folder is.
+    fn shell_restore_spawn(&self, entry: &SnapshotSession) -> Option<SpawnCommand> {
+        let domain_name = entry.domain.clone()?;
+        Mux::get().get_domain_by_name(&domain_name)?;
+        let domain = SpawnTabDomain::DomainName(domain_name.clone());
+        let visible_here = domain_name == "local" || entry.distro.is_some();
+        if visible_here {
+            let windows_view = entry
+                .distro
+                .as_deref()
+                .and_then(|distro| wsl_paths::wsl_to_windows(&entry.cwd.to_string_lossy(), distro));
+            if !entry.cwd.is_dir() && !windows_view.is_some_and(|path| path.is_dir()) {
+                log::info!(
+                    "restore: skipping a {domain_name} shell: cwd {} not found",
+                    entry.cwd.display()
+                );
+                return None;
+            }
+        }
+        let cwd = self.translate_cwd_for_domain(entry.cwd.clone(), &domain);
+        Some(SpawnCommand {
+            cwd,
+            domain,
+            ..Default::default()
+        })
     }
 
     /// Build the spawn for a resume, or `None` when this session cannot be
@@ -10818,6 +11038,15 @@ impl crate::TermWindow {
                 }
             }
         }
+        if self.config.sidebar_show_ports {
+            let ports = self.tab_listening_ports(tab.tab_id());
+            metadata.extend(crate::termwindow::tgz_tab_status::ports_label(&ports));
+        }
+        if self.config.sidebar_show_pr_status {
+            if let Some(pr) = self.tab_pull_request(probe_dir.as_deref(), git_branch.as_deref()) {
+                metadata.push(pr.label());
+            }
+        }
         metadata.retain(|item| item != &title);
         metadata.dedup();
         let branch = git_branch
@@ -10825,6 +11054,67 @@ impl crate::TermWindow {
             .filter(|branch| !branch.is_empty());
 
         (title, metadata, branch)
+    }
+
+    /// The TCP ports the programs of tab `tab_id` listen on, from the last
+    /// probe. Asks for a frame shortly after starting a refresh, so its answer
+    /// shows.
+    fn tab_listening_ports(&self, tab_id: mux::tab::TabId) -> Vec<u16> {
+        let (ports, kicked) = crate::termwindow::tgz_tab_status::tab_ports(
+            tab_id,
+            crate::termwindow::tgz_tab_status::all_tab_panes,
+        );
+        if kicked {
+            self.update_next_frame_time(Some(Instant::now() + Duration::from_secs(1)));
+        }
+        ports
+    }
+
+    /// The pull request of `branch`, as `gh` sees it from `dir`, from the last
+    /// probe. `None` without `gh` on PATH.
+    fn tab_pull_request(
+        &self,
+        dir: Option<&Path>,
+        branch: Option<&str>,
+    ) -> Option<crate::termwindow::tgz_tab_status::PrStatus> {
+        let (dir, branch) = (dir?, branch?);
+        let gh = commands::resolve_command_path("gh")?;
+        let (pr, kicked) = crate::termwindow::tgz_tab_status::pr_for(&gh, dir, branch);
+        if kicked {
+            self.update_next_frame_time(Some(Instant::now() + Duration::from_secs(3)));
+        }
+        pr
+    }
+
+    /// Listening ports and pull request of tab `tab_idx`, for its menu.
+    pub(crate) fn tab_ports_and_pr(
+        &self,
+        tab_idx: usize,
+    ) -> (
+        Vec<u16>,
+        Option<crate::termwindow::tgz_tab_status::PrStatus>,
+    ) {
+        let Some(tab) = Mux::get()
+            .get_window(self.mux_window_id)
+            .and_then(|window| window.get_tab_at_idx(tab_idx).cloned())
+        else {
+            return (Vec::new(), None);
+        };
+        let ports = if self.config.sidebar_show_ports {
+            self.tab_listening_ports(tab.tab_id())
+        } else {
+            Vec::new()
+        };
+        let pr = if self.config.sidebar_show_pr_status {
+            tab.get_active_pane().and_then(|pane| {
+                let dir = pane_probe_dir(&pane, &self.config)?;
+                let branch = vcs_branch_for(&dir)?;
+                self.tab_pull_request(Some(&dir), Some(&branch))
+            })
+        } else {
+            None
+        };
+        (ports, pr)
     }
 
     /// Panes of `tab_idx` as sidebar child rows, in split order.
@@ -12018,7 +12308,7 @@ impl crate::TermWindow {
         let resume_limit = self.agent_resume_menu_limit();
         if let Some(candidates) = restore_candidates {
             rows.push(SidebarDropdownRow {
-                label: restore_row_label(&candidates),
+                label: restore_row_label(&candidates, self.config.agent_ui.launcher.restore_shells),
                 dot_color: None,
                 checkbox: None,
                 divider_above: false,
@@ -12257,6 +12547,25 @@ impl crate::TermWindow {
                         item_type: UIItemType::SidebarAgentMenuTarget {
                             adapter_id: entry.adapter_id.clone(),
                             target,
+                            worktree: false,
+                        },
+                    });
+                }
+                if self.config.agent_ui.launcher.worktree.enabled {
+                    rows.push(SidebarDropdownRow {
+                        label: "In new worktree".to_string(),
+                        dot_color: None,
+                        checkbox: None,
+                        divider_above: false,
+                        indent: true,
+                        trailing_chevron: false,
+                        trailing_hint: None,
+                        widget: None,
+                        inert: false,
+                        item_type: UIItemType::SidebarAgentMenuTarget {
+                            adapter_id: entry.adapter_id.clone(),
+                            target: AgentLaunchTarget::NewTab,
+                            worktree: true,
                         },
                     });
                 }
@@ -12318,7 +12627,7 @@ impl crate::TermWindow {
         // window creation — paint must not touch the filesystem.
         if let Some(candidates) = self.agent_restore_candidates() {
             rows.push(SidebarDropdownRow {
-                label: restore_row_label(&candidates),
+                label: restore_row_label(&candidates, self.config.agent_ui.launcher.restore_shells),
                 dot_color: None,
                 checkbox: None,
                 divider_above: false,
@@ -12705,6 +13014,48 @@ impl crate::TermWindow {
                 .into_iter()
                 .map(|spec| (spec.label.to_string(), spec))
                 .collect();
+        if let SidebarContextMenuKind::Tab { tab_idx } = menu.kind {
+            // Above the closing rows, under a divider of their own.
+            let mut extra: Vec<(String, SidebarContextAction)> = Vec::new();
+            let (ports, pr) = self.tab_ports_and_pr(tab_idx);
+            for port in ports
+                .iter()
+                .take(crate::termwindow::tgz_tab_status::MAX_PORTS_SHOWN)
+            {
+                extra.push((
+                    format!("Open localhost:{port}"),
+                    SidebarContextAction::OpenPort(*port),
+                ));
+            }
+            if let Some(pr) = pr {
+                extra.push((
+                    format!("Open pull request #{}", pr.number),
+                    SidebarContextAction::OpenPullRequest,
+                ));
+            }
+            if self.tab_worktree_top(tab_idx).is_some() {
+                extra.push((
+                    "Remove worktree\u{2026}".to_string(),
+                    SidebarContextAction::RemoveWorktree,
+                ));
+            }
+            let at = specs
+                .iter()
+                .position(|(_, spec)| spec.action == SidebarContextAction::CloseTab)
+                .unwrap_or(specs.len());
+            for (i, (label, action)) in extra.into_iter().enumerate() {
+                specs.insert(
+                    at + i,
+                    (
+                        label,
+                        SidebarContextRow {
+                            divider_above: i == 0,
+                            ..row(action)
+                        },
+                    ),
+                );
+            }
+        }
         if menu.kind == SidebarContextMenuKind::FooterAdd {
             specs.extend(
                 self.sidebar_footer_addable()
@@ -17129,6 +17480,7 @@ impl crate::TermWindow {
         // Before project scoping: the snapshot is about this window, not about
         // whatever project the active pane happens to sit in.
         self.record_agent_window_sessions(&agents, &tab_panes);
+        self.drive_auto_continue(&agents);
 
         // Also before project scoping: every tab row shows its agent's name
         // and context use, whichever project the Agents section is showing.
@@ -17353,6 +17705,13 @@ impl crate::TermWindow {
         if recorded.is_empty() {
             return;
         }
+        // Shells ride along with the agents, never on their own: a window
+        // whose agents all exited -- every shutdown -- must keep its agents.
+        let mut recorded = recorded;
+        if self.config.agent_ui.launcher.restore_shells {
+            let shells = self.window_shell_entries(tab_panes, &recorded);
+            recorded.extend(shells);
+        }
 
         let same_sessions = {
             let mut now: Vec<&SnapshotSession> = recorded.iter().map(|(_, s)| s).collect();
@@ -17408,6 +17767,37 @@ impl crate::TermWindow {
         .detach();
     }
 
+    /// Every live pane of this window that is not a recorded agent, as a shell
+    /// to reopen in its domain and folder. The worktree picker is left out: it
+    /// is a tool, not a place.
+    fn window_shell_entries(
+        &self,
+        tab_panes: &[Vec<PaneId>],
+        recorded: &[(PaneId, SnapshotSession)],
+    ) -> Vec<(PaneId, SnapshotSession)> {
+        let agent_panes: HashSet<PaneId> = recorded.iter().map(|(pane, _)| *pane).collect();
+        let mux = Mux::get();
+        tab_panes
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|pane_id| !agent_panes.contains(pane_id))
+            .filter_map(|pane_id| {
+                let pane = mux.get_pane(pane_id)?;
+                if pane.is_dead() || is_worktree_pane(&pane) {
+                    return None;
+                }
+                let domain = mux.get_domain(pane.domain_id())?.domain_name().to_string();
+                let cwd = pane_working_dir(&pane)?;
+                let distro = wsl_paths::distro_for_domain(&domain, &self.config);
+                Some((
+                    pane_id,
+                    SnapshotSession::shell(pane_id, domain, cwd, distro),
+                ))
+            })
+            .collect()
+    }
+
     /// The WSL distro `pane_id` runs in, or `None` for any other pane. Always
     /// `None` off Windows.
     fn pane_wsl_distro(&self, pane_id: PaneId) -> Option<String> {
@@ -17418,6 +17808,77 @@ impl crate::TermWindow {
         let pane = mux.get_pane(pane_id)?;
         let domain = mux.get_domain(pane.domain_id())?;
         wsl_paths::distro_for_domain(domain.domain_name(), &self.config)
+    }
+
+    /// `agent_ui.auto_continue`: type `continue` into an agent whose turn
+    /// ended on a temporary API error, after a back-off and a few times at
+    /// most (see `tgz_auto_continue`).
+    ///
+    /// Gated like Stop and Resume: the switch, `enable_control_actions` (or
+    /// the pane's own opt-in var) and trusted evidence for the pane. Visible
+    /// text alone never types into a pane.
+    fn drive_auto_continue(&mut self, agents: &[HerdAgent]) {
+        use crate::termwindow::tgz_auto_continue::{Step, Tracker, MAX_ATTEMPTS};
+        static TRACKER: LazyLock<Mutex<Tracker>> = LazyLock::new(Default::default);
+        if !self.config.agent_ui.auto_continue {
+            return;
+        }
+        let mux = Mux::get();
+        let now = Instant::now();
+        let mut tracker = TRACKER.lock().unwrap();
+        tracker.retain(|pane_id| mux.get_pane(pane_id).is_some_and(|pane| !pane.is_dead()));
+        for agent in agents {
+            let Some(pane_id) = agent.pane_id else {
+                continue;
+            };
+            let Some(pane) = mux.get_pane(pane_id) else {
+                continue;
+            };
+            let allowed = self.detect_agent_pane(&pane).is_some_and(|state| {
+                agent_control_actions_allowed(
+                    self.config.agent_ui.enable_control_actions,
+                    state.trusted_controls,
+                    &pane.copy_user_vars(),
+                )
+            });
+            let error_id = agent.retry_error.as_deref().filter(|_| allowed);
+            match tracker.observe(pane_id, error_id, now) {
+                Step::Nothing => {}
+                Step::Wait(due) => self.update_next_frame_time(Some(due)),
+                Step::Send(attempt) => {
+                    log::info!(
+                        "auto-continue: pane {pane_id} ({}), attempt {attempt}",
+                        agent.provider
+                    );
+                    pane.send_paste("continue").ok();
+                    pane.writer().write_all(b"\r").ok();
+                    crate::termwindow::tgz_notify::status(
+                        wezterm_toast_notification::ToastNotification {
+                            title: "Auto-continue".to_string(),
+                            message: format!(
+                                "{}: API error, sent \u{201c}continue\u{201d} ({attempt} of {MAX_ATTEMPTS})",
+                                agent.name
+                            ),
+                            url: None,
+                            timeout: Some(Duration::from_secs(5)),
+                        },
+                    );
+                }
+                Step::GiveUp => {
+                    crate::termwindow::tgz_notify::status(
+                        wezterm_toast_notification::ToastNotification {
+                            title: "Auto-continue".to_string(),
+                            message: format!(
+                                "{}: still failing after {MAX_ATTEMPTS} tries; leaving it to you",
+                                agent.name
+                            ),
+                            url: None,
+                            timeout: Some(Duration::from_secs(8)),
+                        },
+                    );
+                }
+            }
+        }
     }
 
     /// Say, once per change, which agent panes the snapshot cannot record.
@@ -21403,6 +21864,7 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 
     fn vendor_session(pid: u32, session_id: &str, cwd: &str, interactive: bool) -> VendorSession {
         VendorSession {
+            retry_error: None,
             origin: crate::agent_herd::vendor::SessionOrigin::Host,
             home: None,
             pane_hint: None,
@@ -21554,6 +22016,7 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 
     fn herd_agent(name: &str, cwd: &str, project_root: Option<&str>) -> HerdAgent {
         HerdAgent {
+            retry_error: None,
             name: name.to_string(),
             provider: "claude".to_string(),
             vendor: AgentVendor::Claude,
@@ -21631,7 +22094,32 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
             cwd: PathBuf::from(cwd),
             label: None,
             distro: None,
+            domain: None,
         }
+    }
+
+    #[test]
+    fn restore_row_label_counts_shells_only_when_they_will_reopen() {
+        let mut sessions = vec![snapshot("claude", "a", "/r"), snapshot("codex", "b", "/r")];
+        sessions.push(SnapshotSession::shell(
+            7,
+            "local".to_string(),
+            PathBuf::from("/r"),
+            None,
+        ));
+        let set = tgz_last_session::LastWindowSet {
+            sessions,
+            tabs: Vec::new(),
+            window_count: 2,
+        };
+        assert_eq!(
+            restore_row_label(&set, true),
+            "Reopen last session (2 agents, 1 shell, 2 windows)"
+        );
+        assert_eq!(
+            restore_row_label(&set, false),
+            "Reopen last session (2 agents, 2 windows)"
+        );
     }
 
     fn adapter_set(ids: &[&str]) -> HashSet<String> {

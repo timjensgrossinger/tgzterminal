@@ -184,6 +184,7 @@ impl SessionSource for OpenCodeDetector {
                         })
                         .unwrap_or(HerdStatus::Unknown);
                     sessions.push(VendorSession {
+                        retry_error: None,
                         origin: SessionOrigin::Host,
                         home: None,
                         pane_hint: None,
@@ -440,6 +441,7 @@ fn collect_database_sessions(home: &Path) -> Vec<VendorSession> {
             let turn = opencode_turn_state(&conn, schema, &session_id);
             let context_percent = opencode_context_percent(&conn, schema, home, &session_id);
             Some(VendorSession {
+                retry_error: None,
                 origin: SessionOrigin::Host,
                 home: None,
                 pane_hint: None,

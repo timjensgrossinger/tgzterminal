@@ -260,6 +260,14 @@ pub fn launch_wrap(command: Vec<String>) -> Vec<String> {
     argv
 }
 
+/// Where the wrapped command starts in a [`launch_wrap`] argv (possibly inside
+/// a [`wsl_exec_argv`]), or `None` when `argv` carries no such wrapper.
+pub(crate) fn login_wrap_command_start(argv: &[String]) -> Option<usize> {
+    argv.windows(3)
+        .position(|w| w[0] == "sh" && w[1] == "-lc" && w[2] == LOGIN_BASH_SCRIPT)
+        .map(|i| i + 3)
+}
+
 /// An agent CLI found inside a WSL distro.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WslAgentHit {

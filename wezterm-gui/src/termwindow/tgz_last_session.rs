@@ -31,6 +31,11 @@ const MAX_SNAPSHOT_WINDOWS: usize = 8;
 /// archive.
 const MAX_SNAPSHOT_SESSIONS: usize = 25;
 
+/// Plain shell panes recorded per window, beside its agents
+/// (`agent_ui.launcher.restore_shells`). Counted apart from the agents, so
+/// shells never push an agent out.
+const MAX_SNAPSHOT_SHELLS: usize = 25;
+
 /// Snapshots older than this are not offered.
 ///
 /// This is a *staleness* bound and nothing else: it decides whether a restore
@@ -72,9 +77,34 @@ pub struct SnapshotSession {
     /// restore as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
+    /// For a plain shell pane, the domain it ran in; `None` for an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 impl SnapshotSession {
+    /// A plain shell pane, recorded so a restore can reopen it in its folder.
+    ///
+    /// Stored with an empty `adapter_id`, which builds from before shells were
+    /// recorded already drop as unusable: an older version reading a newer
+    /// file restores the agents and leaves the shells out. `session_id` only
+    /// keeps entries apart.
+    pub fn shell(pane_id: usize, domain: String, cwd: PathBuf, distro: Option<String>) -> Self {
+        Self {
+            adapter_id: String::new(),
+            session_id: format!("shell-{pane_id}"),
+            cwd,
+            label: None,
+            distro,
+            domain: Some(domain),
+        }
+    }
+
+    /// True for a plain shell pane rather than an agent session.
+    pub fn is_shell(&self) -> bool {
+        self.adapter_id.is_empty()
+    }
+
     /// Where the session was recorded, as the resume path takes it.
     pub fn origin(&self) -> crate::agent_herd::vendor::SessionOrigin {
         match &self.distro {
@@ -318,12 +348,25 @@ fn sanitize_window_agents(agents: WindowAgents) -> WindowAgents {
     let mut seen = std::collections::HashSet::new();
     let mut remap: Vec<Option<usize>> = Vec::with_capacity(agents.sessions.len());
     let mut sessions = Vec::new();
+    let (mut agent_count, mut shell_count) = (0usize, 0usize);
     for session in agents.sessions {
-        let keep = sessions.len() < MAX_SNAPSHOT_SESSIONS
-            && !session.adapter_id.is_empty()
-            && crate::agent_herd::sessions::session_id_is_sane(&session.session_id)
+        let keep = if session.is_shell() {
+            shell_count < MAX_SNAPSHOT_SHELLS
+                && session
+                    .domain
+                    .as_deref()
+                    .is_some_and(|domain| !domain.is_empty())
+                && !session.cwd.as_os_str().is_empty()
+        } else {
+            agent_count < MAX_SNAPSHOT_SESSIONS && session.domain.is_none()
+        } && crate::agent_herd::sessions::session_id_is_sane(&session.session_id)
             && seen.insert((session.adapter_id.clone(), session.session_id.clone()));
         if keep {
+            if session.is_shell() {
+                shell_count += 1;
+            } else {
+                agent_count += 1;
+            }
             remap.push(Some(sessions.len()));
             sessions.push(session);
         } else {
@@ -358,6 +401,7 @@ fn sanitize_window_agents(agents: WindowAgents) -> WindowAgents {
 /// [`MAX_SNAPSHOT_SESSIONS`] in spawn order.
 fn restore_tabs(windows: &[&WindowSnapshot]) -> Vec<RestoreTab> {
     let mut seen = std::collections::HashSet::new();
+    let (mut agent_count, mut shell_count) = (0usize, 0usize);
     let mut tabs = Vec::new();
     for window in windows {
         let WindowAgents {
@@ -370,8 +414,26 @@ fn restore_tabs(windows: &[&WindowSnapshot]) -> Vec<RestoreTab> {
         for layout in layouts {
             let tab = layout.filter_map(&mut |index: usize| {
                 let session = sessions.get(index)?;
-                let fresh = seen.len() < MAX_SNAPSHOT_SESSIONS
-                    && seen.insert((session.adapter_id.clone(), session.session_id.clone()));
+                // A shell's id is only unique within its own window's run.
+                let key = if session.is_shell() {
+                    (window.key.clone(), session.session_id.clone())
+                } else {
+                    (session.adapter_id.clone(), session.session_id.clone())
+                };
+                let count = if session.is_shell() {
+                    &mut shell_count
+                } else {
+                    &mut agent_count
+                };
+                let cap = if session.is_shell() {
+                    MAX_SNAPSHOT_SHELLS
+                } else {
+                    MAX_SNAPSHOT_SESSIONS
+                };
+                let fresh = *count < cap && seen.insert(key);
+                if fresh {
+                    *count += 1;
+                }
                 fresh.then(|| session.clone())
             });
             tabs.extend(tab);
@@ -513,11 +575,15 @@ pub fn load_last_window() -> Option<LastWindowSet> {
         .iter()
         .flat_map(|tab| tab.leaves().into_iter().cloned())
         .collect();
-    (!sessions.is_empty()).then(|| LastWindowSet {
-        sessions,
-        tabs,
-        window_count,
-    })
+    // Shells alone are no reason to offer a restore.
+    sessions
+        .iter()
+        .any(|s| !s.is_shell())
+        .then(|| LastWindowSet {
+            sessions,
+            tabs,
+            window_count,
+        })
 }
 
 /// The restore offer: what to reopen, and how many windows it came from.
@@ -535,6 +601,18 @@ pub struct LastWindowSet {
     pub window_count: usize,
 }
 
+impl LastWindowSet {
+    /// Agent sessions in the set.
+    pub fn agent_count(&self) -> usize {
+        self.sessions.iter().filter(|s| !s.is_shell()).count()
+    }
+
+    /// Plain shell panes in the set.
+    pub fn shell_count(&self) -> usize {
+        self.sessions.iter().filter(|s| s.is_shell()).count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,6 +624,7 @@ mod tests {
             cwd: PathBuf::from(cwd),
             label: Some(format!("{adapter} · {id}")),
             distro: None,
+            domain: None,
         }
     }
 
@@ -611,6 +690,7 @@ mod tests {
                 cwd: PathBuf::from("/repo/here"),
                 label: Some("claude · abc".to_string()),
                 distro: None,
+                domain: None,
             }],
             tabs: vec![LayoutTree::Split {
                 direction: SnapshotSplit::Horizontal,
@@ -1009,6 +1089,95 @@ mod tests {
             }
         ));
         assert_eq!(leaf_ids(&tabs[1]), vec!["solo"]);
+    }
+
+    #[test]
+    fn shells_survive_sanitizing_only_with_a_domain_and_a_folder() {
+        let mut nameless = SnapshotSession::shell(3, String::new(), PathBuf::from("/a"), None);
+        nameless.domain = None;
+        let agents = sanitize_window_agents(WindowAgents {
+            sessions: vec![
+                session("claude", "a", "/repo"),
+                SnapshotSession::shell(1, "local".to_string(), PathBuf::from("/repo"), None),
+                SnapshotSession::shell(2, "local".to_string(), PathBuf::new(), None),
+                nameless,
+            ],
+            tabs: vec![split(50, LayoutTree::Leaf(0), LayoutTree::Leaf(1))],
+        });
+        assert_eq!(agents.sessions.len(), 2);
+        assert!(agents.sessions[1].is_shell());
+        assert_eq!(
+            agents.tabs,
+            vec![split(50, LayoutTree::Leaf(0), LayoutTree::Leaf(1))]
+        );
+    }
+
+    #[test]
+    fn shells_do_not_count_against_the_agent_cap() {
+        let mut sessions: Vec<_> = (0..MAX_SNAPSHOT_SHELLS + 3)
+            .map(|i| SnapshotSession::shell(i, "local".to_string(), PathBuf::from("/r"), None))
+            .collect();
+        sessions.extend(
+            (0..MAX_SNAPSHOT_SESSIONS).map(|i| session("claude", &format!("id-{i}"), "/r")),
+        );
+        let kept = sanitize_sessions(sessions);
+        assert_eq!(
+            kept.iter().filter(|s| s.is_shell()).count(),
+            MAX_SNAPSHOT_SHELLS
+        );
+        assert_eq!(
+            kept.iter().filter(|s| !s.is_shell()).count(),
+            MAX_SNAPSHOT_SESSIONS
+        );
+    }
+
+    #[test]
+    fn an_agent_entry_claiming_a_domain_is_dropped() {
+        // Only shells carry a domain; an agent row with one is not ours.
+        let mut odd = session("claude", "a", "/repo");
+        odd.domain = Some("local".to_string());
+        assert!(sanitize_sessions(vec![odd]).is_empty());
+    }
+
+    #[test]
+    fn a_split_with_a_shell_restores_together_and_counts_apart() {
+        let mut win = window_ids("run-a:0", "run-a", NOW_MS, &["agent"]);
+        win.sessions.push(SnapshotSession::shell(
+            9,
+            "local".to_string(),
+            PathBuf::from("/repo"),
+            None,
+        ));
+        win.tabs = vec![split(60, LayoutTree::Leaf(0), LayoutTree::Leaf(1))];
+        let tabs = restore_tabs(&[&win]);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(leaf_ids(&tabs[0]), vec!["agent", "shell-9"]);
+        let set = LastWindowSet {
+            sessions: tabs[0].leaves().into_iter().cloned().collect(),
+            tabs,
+            window_count: 1,
+        };
+        assert_eq!((set.agent_count(), set.shell_count()), (1, 1));
+    }
+
+    #[test]
+    fn a_shell_entry_reads_back_and_an_old_file_has_none() {
+        let shell = SnapshotSession::shell(
+            4,
+            "WSL:Ubuntu".to_string(),
+            PathBuf::from("/home/me"),
+            Some("Ubuntu".to_string()),
+        );
+        let json = serde_json::to_string(&shell).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SnapshotSession>(&json).unwrap(),
+            shell
+        );
+        let old: SnapshotSession =
+            serde_json::from_str(r#"{"adapter_id":"claude","session_id":"abc","cwd":"/repo"}"#)
+                .unwrap();
+        assert_eq!(old.domain, None);
+        assert!(!old.is_shell());
     }
 
     #[test]
