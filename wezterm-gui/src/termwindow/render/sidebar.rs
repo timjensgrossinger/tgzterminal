@@ -4794,7 +4794,15 @@ fn wsl_agent_homes(home_base: Option<&Path>, root_home: Option<&Path>) -> Vec<Pa
 /// pane's project. Only pane-bound agents count — a pane-bound agent is by
 /// construction a pane of this window, whereas a detached row came from the
 /// machine-wide disk scan and may belong to anyone.
-fn window_agent_sessions(agents: &[HerdAgent]) -> Vec<(PaneId, SnapshotSession)> {
+///
+/// `pane_distro` names the WSL distro a pane runs in. It fills in the distro
+/// of an agent the herd could not tie to a session file inside the distro:
+/// such a row is stamped as this machine's, and without the distro its Linux
+/// cwd and session id were resumed on Windows, where neither exists.
+fn window_agent_sessions(
+    agents: &[HerdAgent],
+    pane_distro: impl Fn(PaneId) -> Option<String>,
+) -> Vec<(PaneId, SnapshotSession)> {
     let mut seen = HashSet::new();
     agents
         .iter()
@@ -4809,7 +4817,11 @@ fn window_agent_sessions(agents: &[HerdAgent]) -> Vec<(PaneId, SnapshotSession)>
                     session_id,
                     cwd,
                     label: Some(agent.name.clone()),
-                    distro: agent.origin.distro().map(str::to_string),
+                    distro: agent
+                        .origin
+                        .distro()
+                        .map(str::to_string)
+                        .or_else(|| pane_distro(pane_id)),
                 },
             ))
         })
@@ -8296,7 +8308,13 @@ impl crate::TermWindow {
                     // process can only see through the distro's UNC share;
                     // without the second view every WSL session was skipped
                     // here and a restore click could never restore anything.
-                    let distro = spawn_domain_distro(&spawn.domain, &self.config);
+                    //
+                    // The spawn domain names the distro only for a registered
+                    // WSL domain. A resume through `wsl.exe` runs on the local
+                    // domain, so the session's own distro has to answer there,
+                    // or every such session was counted as "folder gone".
+                    let distro = spawn_domain_distro(&spawn.domain, &self.config)
+                        .or_else(|| entry.distro.clone());
                     let windows_view = distro.as_deref().and_then(|distro| {
                         wsl_paths::wsl_to_windows(&entry.cwd.to_string_lossy(), distro)
                     });
@@ -17318,7 +17336,7 @@ impl crate::TermWindow {
 
         self.log_unrecorded_agent_panes(agents);
 
-        let recorded = window_agent_sessions(agents);
+        let recorded = window_agent_sessions(agents, |pane_id| self.pane_wsl_distro(pane_id));
 
         // An empty set is never persisted, whether or not this window has written
         // before. The snapshot is a restore point, not a live mirror: a window
@@ -17388,6 +17406,18 @@ impl crate::TermWindow {
             Ok::<(), anyhow::Error>(())
         })
         .detach();
+    }
+
+    /// The WSL distro `pane_id` runs in, or `None` for any other pane. Always
+    /// `None` off Windows.
+    fn pane_wsl_distro(&self, pane_id: PaneId) -> Option<String> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let mux = Mux::get();
+        let pane = mux.get_pane(pane_id)?;
+        let domain = mux.get_domain(pane.domain_id())?;
+        wsl_paths::distro_for_domain(domain.domain_name(), &self.config)
     }
 
     /// Say, once per change, which agent panes the snapshot cannot record.
@@ -21705,11 +21735,38 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         cwdless.session_id = Some("session-c".to_string());
         cwdless.cwd = None;
 
-        let recorded = window_agent_sessions(&[bound, detached, idless, cwdless]);
+        let recorded = window_agent_sessions(&[bound, detached, idless, cwdless], |_| None);
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, 4);
         assert_eq!(recorded[0].1.session_id, "session-a");
         assert_eq!(recorded[0].1.cwd, PathBuf::from("/repos/mine/src"));
+    }
+
+    #[test]
+    fn window_agent_sessions_takes_the_distro_from_the_pane_when_the_herd_has_none() {
+        // A WSL agent the herd could not tie to a session file in the distro
+        // is stamped as this machine's. Its pane still knows the distro, and
+        // without it the restore resumed a Linux session on Windows.
+        let mut unbound = herd_agent("unbound", "/home/me/repo", None);
+        unbound.pane_id = Some(7);
+        unbound.session_id = Some("session-wsl".to_string());
+
+        let mut from_disk = herd_agent("from-disk", "/home/me/other", None);
+        from_disk.pane_id = Some(8);
+        from_disk.session_id = Some("session-disk".to_string());
+        from_disk.origin = SessionOrigin::Wsl("Debian".to_string());
+
+        let mut host = herd_agent("host", "C:\\repo", None);
+        host.pane_id = Some(9);
+        host.session_id = Some("session-host".to_string());
+
+        let recorded = window_agent_sessions(&[unbound, from_disk, host], |pane| {
+            (pane != 9).then(|| "Ubuntu".to_string())
+        });
+        let distros: Vec<Option<&str>> =
+            recorded.iter().map(|(_, s)| s.distro.as_deref()).collect();
+        // The herd's own answer wins over the pane's.
+        assert_eq!(distros, vec![Some("Ubuntu"), Some("Debian"), None]);
     }
 
     #[test]
@@ -21722,11 +21779,14 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         };
         // The same session bound twice (the cwd fallback in the join can do this)
         // must not become two restored tabs.
-        let recorded = window_agent_sessions(&[
-            make("first", "one", 1),
-            make("second", "two", 2),
-            make("dupe", "one", 3),
-        ]);
+        let recorded = window_agent_sessions(
+            &[
+                make("first", "one", 1),
+                make("second", "two", 2),
+                make("dupe", "one", 3),
+            ],
+            |_| None,
+        );
         assert_eq!(
             recorded
                 .iter()
