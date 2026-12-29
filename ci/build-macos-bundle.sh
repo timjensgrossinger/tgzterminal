@@ -403,8 +403,19 @@ fi
 # Sign inside-out. `--deep` is discouraged by Apple and does not always reseal
 # nested code correctly, which leaves the bundle's signature (and therefore its
 # TCC identity) unstable.
+#
+# MACOS_HARDENED_RUNTIME=1 (set by the release workflow only when it will
+# notarize) adds what notarization requires: the hardened runtime with the
+# entitlements upstream WezTerm ships, and a secure timestamp. Local and
+# ad-hoc builds sign exactly as before.
 sign_one() {
-  codesign --force --sign "$MACOS_SIGN_IDENTITY" "$1"
+  if [[ "${MACOS_HARDENED_RUNTIME:-}" == "1" && "$MACOS_SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --options runtime --timestamp \
+      --entitlements "$REPO_ROOT/ci/macos-entitlement.plist" \
+      --sign "$MACOS_SIGN_IDENTITY" "$1"
+  else
+    codesign --force --sign "$MACOS_SIGN_IDENTITY" "$1"
+  fi
 }
 
 # codesign resolves a path to the bundle's CFBundleExecutable as the *bundle*,
@@ -459,6 +470,11 @@ if [[ "$BUILD_DMG" -eq 1 ]]; then
   IMAGE_MB=$(( STAGING_MB + STAGING_MB / 4 + 64 ))
   hdiutil create -volname "$BRAND_APP_NAME" -srcfolder "$STAGING_DIR" \
     -fs HFS+ -size "${IMAGE_MB}m" -ov -format UDZO "$DMG_PATH"
+  # A notarized release staples its ticket to the .dmg, which wants the image
+  # itself signed too.
+  if [[ "${MACOS_HARDENED_RUNTIME:-}" == "1" && "$MACOS_SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$DMG_PATH"
+  fi
 fi
 
 # ---------------------------------------------------------------------------

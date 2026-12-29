@@ -36,6 +36,11 @@ name: TGZTerminal Windows Release
 #     vars.SIGNPATH_PROJECT_SLUG, vars.SIGNPATH_SIGNING_POLICY_SLUG and
 #     secrets.SIGNPATH_API_TOKEN. Signs the binaries before they are packaged
 #     and the Setup exe after. See README "Windows (beta)".
+#   * Certum code signing, the affordable route for an individual (no
+#     popularity requirement, unlike SignPath) -- vars.WINDOWS_SIGNER = certum
+#     and secrets.CERTUM_STOREPASS = "<Certum account email>|<SimplySign OTP
+#     seed>" (the `secret=` of the otpauth:// link). Signs with jsign on every
+#     run except pull requests, so the pre-tag manual run proves signing works.
 #   * winget -- secrets.WINGET_TOKEN (a classic PAT with public_repo, from the
 #     account whose fork of microsoft/winget-pkgs receives the branch). Opens
 #     the winget-pkgs PR for each release once the package exists there.
@@ -171,6 +176,49 @@ jobs:
           github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: target/release
+
+      # Certum Open Source Code Signing in the cloud, through jsign's
+      # CERTUMCLOUD keystore. Pinned jar: the sha256 matches the release on
+      # GitHub and the sha1 Maven Central publishes for net.jsign:jsign:7.7.
+      - name: Set up Java (Certum signing)
+        if: vars.WINDOWS_SIGNER == 'certum' && github.event_name != 'pull_request'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Fetch jsign (Certum signing)
+        if: vars.WINDOWS_SIGNER == 'certum' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          CERTUM_STOREPASS: ${{ secrets.CERTUM_STOREPASS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERTUM_STOREPASS" ]; then
+            echo "::error::WINDOWS_SIGNER is certum but secrets.CERTUM_STOREPASS is empty"
+            exit 1
+          fi
+          jar="$RUNNER_TEMP/jsign-7.7.jar"
+          curl -fsSL --retry 3 -o "$jar" \
+            https://github.com/ebourg/jsign/releases/download/7.7/jsign-7.7.jar
+          echo "61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1  $jar" | sha256sum -c -
+          echo "JSIGN_JAR=$jar" >> "$GITHUB_ENV"
+
+      - name: Sign binaries (Certum)
+        if: vars.WINDOWS_SIGNER == 'certum' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          CERTUM_STOREPASS: ${{ secrets.CERTUM_STOREPASS }}
+        run: |
+          set -euo pipefail
+          # One login for all four: SimplySign accepts each one-time code once,
+          # and jsign caches the session for the files after the first.
+          java -jar "$JSIGN_JAR" --storetype CERTUMCLOUD --storepass env:CERTUM_STOREPASS \
+            --tsaurl http://time.certum.pl --tsmode RFC3161 --replace \
+            target/release/tgzterminal.exe \
+            target/release/wezterm-gui.exe \
+            target/release/wezterm-mux-server.exe \
+            target/release/strip-ansi-escapes.exe
 
       - name: Stage portable package
         shell: bash
@@ -341,6 +389,17 @@ jobs:
           github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: .
+
+      - name: Sign installer (Certum)
+        if: vars.WINDOWS_SIGNER == 'certum' && github.event_name != 'pull_request' && env.SETUP_EXE != ''
+        shell: bash
+        env:
+          CERTUM_STOREPASS: ${{ secrets.CERTUM_STOREPASS }}
+        run: |
+          set -euo pipefail
+          java -jar "$JSIGN_JAR" --storetype CERTUMCLOUD --storepass env:CERTUM_STOREPASS \
+            --tsaurl http://time.certum.pl --tsmode RFC3161 --replace \
+            "$SETUP_EXE"
 
       - name: Signature report
         shell: pwsh

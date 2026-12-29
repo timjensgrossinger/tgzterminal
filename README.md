@@ -367,9 +367,21 @@ Every Windows build is installed and launched on a real Windows runner before a 
 is published — once as installed, once with a WSL default domain — and the release is held
 back if it shows no window, an error dialog, a console window or a panic.
 
-Two things are wired into `tgzterminal-windows-release.yml` and stay off until configured:
+These are wired into the release workflows and stay off until configured:
 
-- **Code signing (SignPath Foundation).** Free for open-source projects. Apply at
+- **Code signing (Certum, the affordable route).** Certum's *Open Source Code Signing in
+  the cloud* certificate costs roughly €50–70 a year, is issued to you as an individual
+  ("Open Source Developer <name>") and has no popularity requirement. Buy it, activate it
+  in the SimplySign app, and copy the `secret=` value out of the `otpauth://` link Certum
+  gives you for the authenticator. Then set the repository variable
+  `WINDOWS_SIGNER = certum` and the secret `CERTUM_STOREPASS = <your Certum email>|<that
+  secret>`. Every run except pull requests signs the four `.exe` files and the installer
+  with [jsign](https://ebourg.github.io/jsign/), so the manual run that
+  `ci/tgz-release.sh` does before tagging proves signing works. A new certificate still
+  has to earn SmartScreen reputation over a few releases; the warning fades, it doesn't
+  vanish on day one.
+- **Code signing (SignPath Foundation).** Free, but only for projects with an
+  established following. Apply at
   [signpath.org](https://signpath.org), publish the code-signing policy they ask for, and
   create artifact configurations named `binaries` (the four `.exe` files, uploaded flat)
   and `installer` (the Setup exe). Then set the repository variables
@@ -382,6 +394,13 @@ Two things are wired into `tgzterminal-windows-release.yml` and stay off until c
   identifier `TimGrossinger.TGZTerminal`, installer type `inno`, scope `user`. After it
   is merged, add a classic personal access token with `public_repo` scope as the
   secret `WINGET_TOKEN`, and every release opens the winget-pkgs update PR itself.
+  Until then the winget step just leaves a notice; it never fails a release.
+- **Notarization (macOS).** Needs the Apple Developer Program ($99 a year; there is no
+  cheaper route). With a Developer ID identity in `MACOS_SIGN_IDENTITY` plus the secrets
+  `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password), the
+  macOS release signs with the hardened runtime, notarizes the `.dmg` and staples the
+  ticket, and the right-click → Open dance is over. Until then Homebrew is the painless
+  route.
 
 ### Ubuntu and Debian
 
