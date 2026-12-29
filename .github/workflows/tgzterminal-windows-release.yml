@@ -45,8 +45,12 @@ on:
     tags: ["tgz-v*"]
     # Path filters do not apply to tag pushes.
     branches: [main]
-    paths:
+    paths: &windows-paths
       - ".github/workflows/tgzterminal-windows-release.yml"
+      # Every ci/ file the build stages with: tgz-v2026.12.1 shipped without
+      # a Windows build because a fetch-fzf.sh change never ran here.
+      - "ci/fetch-fzf.sh"
+      - "ci/wezterm-default.lua"
       - "ci/windows-smoke.ps1"
       - "ci/tgzterminal-windows-installer.iss"
       - "Cargo.lock"
@@ -58,6 +62,11 @@ on:
       - "wezterm-gui/**"
       - "wezterm-toast-notification/**"
       - "window/**"
+  # The same build and smoke test on a pull request, before it reaches main.
+  # Nothing is published: publishing needs a tgz-v tag.
+  pull_request:
+    branches: [main]
+    paths: *windows-paths
   workflow_dispatch:
 
 permissions:
@@ -569,6 +578,22 @@ jobs:
           # Checksums step already hard-fails if the zip is missing.
           fail_on_unmatched_files: false
 
+      - name: Check the release carries the Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.windows.outputs.version }}
+        run: |
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          echo "$assets"
+          missing=0
+          for pattern in "TGZTerminal-Setup-${TAG}.exe" "TGZTerminal-windows-portable-${TAG}.zip"; do
+            if ! grep -qxF "$pattern" <<<"$assets"; then
+              echo "::error::release $TAG is missing $pattern"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   # `winget install TimGrossinger.TGZTerminal` downloads outside the browser,
   # so it never shows the "not commonly downloaded" warning. Opens the
   # winget-pkgs PR for this version; the package's first version has to be
@@ -578,15 +603,33 @@ jobs:
     needs: [windows, publish]
     if: success() && needs.windows.outputs.is_release == '1'
     runs-on: windows-latest
+    # Optional channel: a broken token or a missing package must not mark an
+    # otherwise published release as failed, which hid real failures before.
+    continue-on-error: true
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: winget not configured
         if: env.WINGET_TOKEN == ''
         run: echo "::notice::WINGET_TOKEN is not set; skipping the winget submission."
 
-      - name: Submit to winget-pkgs
+      # The action can only update a package that exists; the first version is
+      # submitted by hand (README, "winget").
+      - name: Is the package in winget-pkgs yet
+        id: pkg
         if: env.WINGET_TOKEN != ''
+        shell: bash
+        run: |
+          if gh api repos/microsoft/winget-pkgs/contents/manifests/t/TimGrossinger/TGZTerminal >/dev/null 2>&1; then
+            echo "exists=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::TimGrossinger.TGZTerminal is not in winget-pkgs yet; submit its first version by hand (see README)."
+            echo "exists=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Submit to winget-pkgs
+        if: env.WINGET_TOKEN != '' && steps.pkg.outputs.exists == '1'
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: TimGrossinger.TGZTerminal

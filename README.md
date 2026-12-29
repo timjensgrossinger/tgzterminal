@@ -607,12 +607,20 @@ behaviour-level spec of every fork surface, and
 ## Cutting a release
 
 Releases are driven by **`tgz-v*`** git tags — the same scheme the in-app updater
-compares (`tgz-vYYYY.MM.PATCH`). Push a tag, walk away, come back to a release:
+compares (`tgz-vYYYY.MM.PATCH`). Don't push the tag by hand; let the script do it
+once everything has already built:
 
 ```sh
-git tag tgz-v2026.08.10
-git push origin tgz-v2026.08.10
+ci/tgz-release.sh 2026.12.3 --dry-run   # build all three platforms from main, push nothing
+ci/tgz-release.sh 2026.12.3             # same, then tag, publish, and check every asset arrived
 ```
+
+The script refuses unless you're on a clean, pushed `main`. It runs the macOS,
+Windows and Debian release workflows by hand first (manual runs build and smoke-test
+but never publish), and only tags if all three pass. Then it waits for the tag runs
+and fails loudly if the release is missing the `.dmg`, the Windows installer or zip,
+or the `.deb`. That's the hole `tgz-v2026.12.1` fell through: a Windows fix landed
+after the tag, and the release went out without a Windows build.
 
 - [`tgzterminal-release.yml`](.github/workflows/tgzterminal-release.yml) builds the
   macOS universal `.dmg`.
