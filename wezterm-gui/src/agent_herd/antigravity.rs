@@ -120,6 +120,7 @@ impl SessionSource for AntigravityDetector {
                     })
                     .flatten();
                 Some(VendorSession {
+                    retry_error: None,
                     origin: SessionOrigin::Host,
                     home: None,
                     pane_hint: None,

@@ -176,6 +176,8 @@ pub(super) static VCS_HEAD_PROBES: LazyLock<Mutex<NetworkPathProbes<VcsHead>>> =
     LazyLock::new(Default::default);
 pub(super) static SVN_BRANCH_PROBES: LazyLock<Mutex<NetworkPathProbes<String>>> =
     LazyLock::new(Default::default);
+pub(super) static WORKTREE_TOP_PROBES: LazyLock<Mutex<NetworkPathProbes<PathBuf>>> =
+    LazyLock::new(Default::default);
 pub(super) static PROJECT_ROOT_PROBES: LazyLock<Mutex<NetworkPathProbes<PathBuf>>> =
     LazyLock::new(Default::default);
 

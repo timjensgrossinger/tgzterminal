@@ -129,6 +129,7 @@ pub mod shell_copy;
 pub mod spawn;
 pub mod tgz_alt_screen;
 pub(crate) mod tgz_assist;
+pub(crate) mod tgz_auto_continue;
 pub(crate) mod tgz_footer;
 pub(crate) mod tgz_fs;
 pub mod tgz_last_session;
@@ -142,11 +143,13 @@ pub mod tgz_ssh_hosts;
 pub mod tgz_ssh_setup;
 pub(crate) mod tgz_tab_colors;
 pub(crate) mod tgz_tab_groups;
+pub(crate) mod tgz_tab_status;
 pub(crate) mod tgz_tooltip;
 pub mod tgz_ui_state;
 pub(crate) mod tgz_ui_text;
 pub mod tgz_usage_menu;
 pub mod tgz_usage_relay;
+pub(crate) mod tgz_worktree;
 // Untracked, opt-in experimental tab view; see `experimental_tab_views` in build.rs.
 #[cfg(tgz_tower)]
 #[rustfmt::skip]
@@ -651,6 +654,8 @@ pub enum UIItemType {
     SidebarAgentMenuTarget {
         adapter_id: String,
         target: AgentLaunchTarget,
+        /// "In new worktree": a new tab on a branch and folder of its own.
+        worktree: bool,
     },
     /// The "Resume session" row in the launch dropdown: expands into the
     /// recently-used sessions found on disk.
@@ -806,6 +811,12 @@ pub enum SidebarContextAction {
     RemoveFooterItem,
     /// Footer, while customizing: go and define a button of your own.
     NewCustomButton,
+    /// Tab: remove the linked git worktree its pane is in, in a new tab.
+    RemoveWorktree,
+    /// Tab: open `http://localhost:<port>` for a port its programs listen on.
+    OpenPort(u16),
+    /// Tab: open the pull request of its branch in the browser.
+    OpenPullRequest,
     /// Tab: open the list of groups to move it to.
     MoveToGroupMenu,
     /// Move the tab into the group with this index.

@@ -40,6 +40,11 @@ jobs:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
       MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
       MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      # Optional notarization (Apple Developer Program): an Apple ID, its team
+      # and an app-specific password. Needs a Developer ID identity above.
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -125,7 +130,24 @@ jobs:
       - name: Build TGZTerminal.app and .dmg
         run: |
           chmod +x ci/build-macos-bundle.sh
+          # Notarization needs the hardened runtime and a secure timestamp.
+          if [ -n "$APPLE_ID" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
+            export MACOS_HARDENED_RUNTIME=1
+          fi
           ci/build-macos-bundle.sh --universal --dmg
+
+      # Off until the APPLE_* secrets exist. With them, Gatekeeper opens the
+      # app with no right-click dance, and the ticket is stapled to the .dmg
+      # so it also works offline.
+      - name: Notarize and staple
+        if: env.APPLE_ID != '' && env.MACOS_SIGN_IDENTITY != ''
+        run: |
+          set -euo pipefail
+          xcrun notarytool submit dist/TGZTerminal.dmg \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple dist/TGZTerminal.dmg
+          spctl --assess --type open --context context:primary-signature -v dist/TGZTerminal.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

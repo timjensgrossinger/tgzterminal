@@ -480,6 +480,9 @@ pub struct HerdAgent {
     pub vendor: AgentVendor,
     pub status: HerdStatus,
     /// Why it is blocked, when the source tells us.
+    /// The turn ended on a temporary API error with this record id; see
+    /// [`vendor::VendorSession::retry_error`].
+    pub retry_error: Option<String>,
     pub blocked_reason: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<PathBuf>,
@@ -844,6 +847,7 @@ pub fn join_sessions_with_panes(
         let pane = bound.and_then(|id| panes.iter().find(|row| row.pane_id == id));
 
         agents.push(HerdAgent {
+            retry_error: session.retry_error.clone(),
             name: session
                 .name
                 .clone()
@@ -958,6 +962,7 @@ pub fn join_sessions_with_panes(
             })
             .unwrap_or_else(|| AgentVendor::Custom(row.provider.clone().unwrap_or_default()));
         agents.push(HerdAgent {
+            retry_error: None,
             name: row.title.clone(),
             provider: row.provider.clone().unwrap_or_default(),
             vendor,
@@ -1303,6 +1308,7 @@ mod tests {
 
     fn session(pid: u32, name: &str, cwd: &str) -> VendorSession {
         VendorSession {
+            retry_error: None,
             origin: crate::agent_herd::vendor::SessionOrigin::Host,
             home: None,
             pane_hint: None,
@@ -1331,6 +1337,7 @@ mod tests {
 
     fn agent(name: &str, status: HerdStatus, root: &str) -> HerdAgent {
         HerdAgent {
+            retry_error: None,
             name: name.to_string(),
             provider: "claude".to_string(),
             vendor: AgentVendor::Claude,

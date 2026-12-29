@@ -787,6 +787,18 @@ pub(crate) static CATALOG: &[Setting] = &[
         "Show a scroll bar when the tabs do not fit.",
         sidebar_scroll_bar
     ),
+    toggle!(
+        Sidebar,
+        "Listening ports",
+        "Show the ports a tab's programs listen on, e.g. :3000. Click one to open it.",
+        sidebar_show_ports
+    ),
+    toggle!(
+        Sidebar,
+        "Pull request status",
+        "Show the pull request of a tab's branch: open, draft, merged or checks failing. Needs gh.",
+        sidebar_show_pr_status
+    ),
     int!(
         Sidebar,
         "Buttons per row",
@@ -961,6 +973,24 @@ pub(crate) static CATALOG: &[Setting] = &[
         "Default agent",
         "Adapter the agent button starts, e.g. claude. Empty uses the first installed.",
         agent_ui.launcher.default_adapter
+    ),
+    toggle!(
+        Agents,
+        "Launch in new worktree",
+        "Offer \u{201c}In new worktree\u{201d} for each agent: its own branch and folder via git worktree.",
+        agent_ui.launcher.worktree.enabled
+    ),
+    toggle!(
+        Agents,
+        "Restore shells too",
+        "\u{201c}Reopen last session\u{201d} also brings back plain shell panes in their folders.",
+        agent_ui.launcher.restore_shells
+    ),
+    toggle!(
+        Agents,
+        "Auto-continue after API errors",
+        "Type \u{201c}continue\u{201d} when a turn ends on an overloaded or rate-limit error. Needs control actions.",
+        agent_ui.auto_continue
     ),
     Setting {
         section: Section::Agents,

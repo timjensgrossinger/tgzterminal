@@ -2,44 +2,68 @@
 
 # TGZTerminal
 
-**A fork of [WezTerm](https://github.com/wezterm/wezterm), for people whose therapist has started asking "and how did that make you feel, relative to your `$SHELL`?"**
+**For people running four coding agents at once and losing track of which one is asking permission to `rm -rf`.**
 
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20(beta)%20%7C%20Debian-000000?logo=apple&logoColor=white)
+A terminal for running coding agents: every CLI, on macOS, Windows/WSL and Linux, built on [WezTerm](https://github.com/wezterm/wezterm).
+
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%2B%20WSL%20%7C%20Debian-000000?logo=apple&logoColor=white)
+![Agents](https://img.shields.io/badge/agents-Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20OpenCode%20%7C%20Copilot%20%7C%20Cursor%20%7C%20Amp-7c6fd6)
 ![Built on WezTerm](https://img.shields.io/badge/built%20on-WezTerm-4E49EE)
-![Language](https://img.shields.io/badge/language-Rust-CE422B?logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Additive fork](https://img.shields.io/badge/upstream-strictly%20additive-brightgreen)
-![Uptime](https://img.shields.io/badge/uptime-since%20last%20forced%20reboot-lightgrey)
+![Uptime](https://img.shields.io/badge/uptime-until%20the%20agent%20asks%20a%20question-lightgrey)
+
+<!-- docs/images/hero.png: the sidebar with three agents, one waiting -->
 
 </div>
 
 ---
 
+## Why you'd want it
+
+| | The joke | What it actually does |
+|---|---|---|
+| 🤖 | *Your agents, finally in one place, instead of in six windows and your short-term memory.* | Every agent CLI you run (Claude Code, Codex, Gemini, OpenCode, Copilot, Cursor, Amp…) shows up in one sidebar with a ring that says working, waiting for you, or done, plus what it's doing right now, what it costs, and a one-click way to bring them all back after a crash. |
+| 🪟 | *Windows support that isn't a footnote in a GitHub issue from 2023.* | Agents installed inside WSL are found, launched, watched and resumed from the Windows app, with paths translated both ways. Same sidebar, same restore, no "works on my Mac". |
+| 🧱 | *We bolted furniture on. We did not move the walls.* | It's WezTerm underneath, untouched: GPU renderer, multiplexer, Lua config. Your `wezterm.lua` from 2019 still works; the agent parts are additions you can switch off one by one. |
+
+## Install
+
+```sh
+# macOS
+brew trust timjensgrossinger/tap
+brew install timjensgrossinger/tap/tgzterminal
+```
+
+**Windows:** the installer and a portable zip are on the [latest release](../../releases/latest)
+(read the [Windows notes](#windows-beta) about the download warning first).
+**Debian/Ubuntu:** the `.deb` is on the [latest release](../../releases/latest) too.
+More detail, including building it yourself, in [Download & install](#download--install).
+
 ## A note from whoever is on call
 
-You ever notice how some people "use a terminal" and some people *live* in one? Three
-panes open, one of them tailing a log nobody's looked at since the incident that named
-it, a second one running `top` out of habit rather than need, and a third one where an
-AI agent has been quietly grinding through a refactor for the last twenty minutes while
-you pretend to also be doing something.
+You ever notice how running *one* coding agent is a productivity tool, and running four
+is a management job? One is refactoring, one is "just checking the tests", one has been
+sitting on "Do you want to proceed?" for eleven minutes, and the fourth is in a pane you
+closed by accident, along with the session you can no longer find.
 
-TGZTerminal is what happens when that second kind of person gets tired of squinting at
-which tab is which, forgetting which pane the agent is actually in, and alt-tabbing to a
-browser tab to remember what `git status` said five minutes ago.
+TGZTerminal is what happens when that person gets tired of `Cmd+Tab`-ing through every
+window to find the agent that's blocked, squinting at six identical tabs called `claude`,
+and losing the whole fleet to a reboot.
 
-It keeps the entire upstream WezTerm engine untouched — GPU renderer, multiplexer,
-escape-sequence handling, Lua config, all of it, still exactly WezTerm under the hood —
-and bolts on the parts a person who never leaves the terminal actually wants: a sidebar
-that behaves like a real tab list, awareness of the coding agents running in your panes,
-a one-click way to start a new agent right where you're already standing, a file browser
-that doesn't require you to `cd` and pray, and an input box that isn't a single
-unforgiving line.
+So the tabs say which agent is in them and whether it needs you. The one that's been
+waiting longest is a keystroke away. A crash costs you one click, not an afternoon of
+`--resume` archaeology. A new agent starts on its own branch in its own worktree, and the
+tab tells you which port its dev server took and whether its PR is green. And when the API
+says "overloaded" at 2 a.m., the terminal can type `continue` for you, politely and at
+most three times.
 
 Nothing here changes what upstream WezTerm keys do. If you've been running WezTerm
 config since 2019, it still works exactly the same. We just added furniture to the room.
 
 ## Contents
 
+- [Why you'd want it](#why-youd-want-it)
+- [Install](#install)
 - [Features](#features)
 - [Knowing what your agents are doing](#knowing-what-your-agents-are-doing)
 - [Settings without the Lua](#settings-without-the-lua)
@@ -55,16 +79,6 @@ config since 2019, it still works exactly the same. We just added furniture to t
 
 ## Features
 
-### The sidebar
-
-| | Feature | What it does | Why you'd care |
-|---|---|---|---|
-| 🗂️ | **Vertical sidebar** | Docked, resizable replacement for the top tab bar: width, position, density, title source and auto-hide are all yours, plus type-to-filter search and a collapsed icon rail. Each tab row has two lines: what it is, then the agent and its state on the left (`Claude waiting`) and the git branch on the right. Labels step down to shorter forms when a column gets tight instead of clipping mid-word. | Twenty panes stop looking like twenty identical rectangles. |
-| 📂 | **Tab groups** | New tabs file themselves under the project folder they start in, with a header that counts how many of its agents are waiting on you. Drag tabs between groups, collapse a group, or turn grouping off for one flat list. | Four repos open at once read as four projects, not one long list. |
-| 🌲 | **Pane rows** | Split tabs get a chevron that expands into indented pane rows: click to focus, hover for a per-pane `×`, `(remote)` on anything running on another host. Which tabs are expanded survives a restart. | The tab list finally admits that a "tab" is three panes, one of which is the one you actually wanted. |
-| 🎛️ | **A footer you arrange** | Three rows by default: view toggles (**Files**, **Diff**, **Tools**, **Lock**), a launch row (agent launcher, **SSH**, **Layouts**) and **+ New Tab** with its shortcut beside it. Drag buttons into the order you want, add more from a library, or define your own that run a command. New Tab is filled with the accent or drawn plain, your call. | The buttons you use are where your hand already is; the ones you don't are gone. |
-| ➕ | **New-tab dropdown** | Right-clicking `+ New Tab` opens a grouped picker of what this machine actually has: discovered shells (`/etc/shells`, or PowerShell / PowerShell 7 / cmd / Git Bash on Windows), every registered domain including each WSL distro, your own `launch_menu` entries and your own pane layouts. | Opening a tab in a specific distro or on a specific host stops being a `wezterm cli` invocation you have to remember. |
-
 ### Agents
 
 | | Feature | What it does | Why you'd care |
@@ -75,7 +89,21 @@ config since 2019, it still works exactly the same. We just added furniture to t
 | 🚀 | **Agent launcher** | Sidebar button that starts a fresh agent. The menu is *discovered*, not configured: an agent shows up only if its CLI actually resolves on `PATH` or in the usual install dirs (`~/.local/bin`, `~/.claude/local`, `~/.bun/bin`, Homebrew, …). Left-click launches the default, Alt-click flips split↔new-tab, right-click lists everything installed plus a sticky **Project root** toggle and recent sessions to resume. | One click puts an agent beside the shell you were already in, in the directory you were already in, including from an SSH pane, where it runs *locally* by default because that's where the CLI and its credentials live. |
 | 🔭 | **Agents section** | A section at the foot of the sidebar listing every agent this terminal can see, grouped by project, with what each one is *doing right now* (`now: Bash cargo check`), expandable rows carrying its recent tool calls, subagents and token/cost telemetry. Agents needing attention can sort to the top. Reads each vendor's own session store, including OpenCode's SQLite database. | "Is it still working, or is it waiting on me?" answered without switching to the pane, and the `now:` label downgrades itself to `last:` rather than lie about a stale transcript. |
 | Σ | **Usage at a glance** | The **Σ** button shows how much of your plan's tightest window is used, as a thin meter that turns amber only as it runs out. Click it for the full picture in proper columns: Claude's 5-hour and weekly windows with their reset times, last session cost, OpenCode spend, tokens per open session, totals, and a tokens-per-day chart over 7, 14 or 30 days. | You find out you're at 97% of the 5-hour window before the agent does. |
+| 🌿 | **Agent in a new worktree** | *In new worktree* in each agent's launcher menu: a new branch and folder via `git worktree`, made by the pane's own shell (so it works in WSL and over SSH). *Remove worktree…* in the tab's menu cleans up, and keeps the branch if it isn't merged. | Three agents on one repo stop editing the same files. |
+| 🔌 | **Ports and PRs on the tab** | A tab row shows the ports its programs listen on (`:3000`) and its branch's pull request (`PR #12 checks failing`); the tab's menu opens either. PR status needs `gh`. | You find the dev server the agent started, and learn CI is red, without asking. |
+| ↺ | **Reopen last session** | One click brings back the last run's agents, each resumed in its tab and split. With `restore_shells` the plain shells beside them come back too, in their folders. | A crash or an update restart costs one click. |
+| 🔁 | **Auto-continue** (opt-in) | When Claude's turn ends on a temporary API error (overloaded, 5xx, timeout), it types `continue` after 20, 40, then 80 seconds, then leaves it to you. Behind the same gate as Stop and Resume. | The 2 a.m. "overloaded" no longer stalls the run until morning. |
 | 🧰 | **Agent toolbelt** | Per-pane strip with a live status dot plus context actions: Copy conversation, Stop, Attach, Resume, open logs, compose input. Drag it where it doesn't cover your prompt. | The nuclear-launch-codes buttons (Stop/Resume/Attach) are locked behind a config flag and real evidence, not vibes. See below. |
+
+### The sidebar
+
+| | Feature | What it does | Why you'd care |
+|---|---|---|---|
+| 🗂️ | **Vertical sidebar** | Docked, resizable replacement for the top tab bar: width, position, density, title source and auto-hide are all yours, plus type-to-filter search and a collapsed icon rail. Each tab row has two lines: what it is, then the agent and its state on the left (`Claude waiting`) and the git branch on the right. Labels step down to shorter forms when a column gets tight instead of clipping mid-word. | Twenty panes stop looking like twenty identical rectangles. |
+| 📂 | **Tab groups** | New tabs file themselves under the project folder they start in, with a header that counts how many of its agents are waiting on you. Drag tabs between groups, collapse a group, or turn grouping off for one flat list. | Four repos open at once read as four projects, not one long list. |
+| 🌲 | **Pane rows** | Split tabs get a chevron that expands into indented pane rows: click to focus, hover for a per-pane `×`, `(remote)` on anything running on another host. Which tabs are expanded survives a restart. | The tab list finally admits that a "tab" is three panes, one of which is the one you actually wanted. |
+| 🎛️ | **A footer you arrange** | Three rows by default: view toggles (**Files**, **Diff**, **Tools**, **Lock**), a launch row (agent launcher, **SSH**, **Layouts**) and **+ New Tab** with its shortcut beside it. Drag buttons into the order you want, add more from a library, or define your own that run a command. New Tab is filled with the accent or drawn plain, your call. | The buttons you use are where your hand already is; the ones you don't are gone. |
+| ➕ | **New-tab dropdown** | Right-clicking `+ New Tab` opens a grouped picker of what this machine actually has: discovered shells (`/etc/shells`, or PowerShell / PowerShell 7 / cmd / Git Bash on Windows), every registered domain including each WSL distro, your own `launch_menu` entries and your own pane layouts. | Opening a tab in a specific distro or on a specific host stops being a `wezterm cli` invocation you have to remember. |
 
 ### Panes, files and hosts
 
@@ -95,9 +123,11 @@ config since 2019, it still works exactly the same. We just added furniture to t
 | 🙈 | **Secret masking** | Token-shaped strings (API keys, access tokens, passwords in URLs) are hidden on screen and left out of the copy menu's "(no secrets)" rows. On by default. | Screen-sharing a terminal stops being a small act of faith. |
 | 🔒 | **Secure Keyboard Entry** (macOS) | The **Lock** button holds Secure Keyboard Entry while a TGZTerminal window has focus, and it switches on by itself at password prompts. Keyloggers and input monitors stop seeing what you type. | The same switch Terminal.app and iTerm2 have, without a trip to the menu bar. |
 
-### Experimental: Assist
+### Experimental (off by default)
 
-Off by default and still settling. Switch each part on under **Settings → Assist (experimental)**
+Still settling, so none of it is on until you ask. **Tower**, an agent-team board, is
+not in release builds at all (see [`tgz-tower/README.md`](tgz-tower/README.md)).
+**Assist** ships but sleeps: switch each part on under **Settings → Assist (experimental)**
 or in Lua with `config.assist` (see [`docs/TGZTERMINAL_CONFIG.md`](docs/TGZTERMINAL_CONFIG.md#assist-experimental-ask-panel-command-blocks-terminal-tools-for-agents)).
 
 | | Feature | What it does | Why you'd care |
@@ -337,9 +367,21 @@ Every Windows build is installed and launched on a real Windows runner before a 
 is published — once as installed, once with a WSL default domain — and the release is held
 back if it shows no window, an error dialog, a console window or a panic.
 
-Two things are wired into `tgzterminal-windows-release.yml` and stay off until configured:
+These are wired into the release workflows and stay off until configured:
 
-- **Code signing (SignPath Foundation).** Free for open-source projects. Apply at
+- **Code signing (Certum, the affordable route).** Certum's *Open Source Code Signing in
+  the cloud* certificate costs roughly €50–70 a year, is issued to you as an individual
+  ("Open Source Developer <name>") and has no popularity requirement. Buy it, activate it
+  in the SimplySign app, and copy the `secret=` value out of the `otpauth://` link Certum
+  gives you for the authenticator. Then set the repository variable
+  `WINDOWS_SIGNER = certum` and the secret `CERTUM_STOREPASS = <your Certum email>|<that
+  secret>`. Every run except pull requests signs the four `.exe` files and the installer
+  with [jsign](https://ebourg.github.io/jsign/), so the manual run that
+  `ci/tgz-release.sh` does before tagging proves signing works. A new certificate still
+  has to earn SmartScreen reputation over a few releases; the warning fades, it doesn't
+  vanish on day one.
+- **Code signing (SignPath Foundation).** Free, but only for projects with an
+  established following. Apply at
   [signpath.org](https://signpath.org), publish the code-signing policy they ask for, and
   create artifact configurations named `binaries` (the four `.exe` files, uploaded flat)
   and `installer` (the Setup exe). Then set the repository variables
@@ -352,6 +394,13 @@ Two things are wired into `tgzterminal-windows-release.yml` and stay off until c
   identifier `TimGrossinger.TGZTerminal`, installer type `inno`, scope `user`. After it
   is merged, add a classic personal access token with `public_repo` scope as the
   secret `WINGET_TOKEN`, and every release opens the winget-pkgs update PR itself.
+  Until then the winget step just leaves a notice; it never fails a release.
+- **Notarization (macOS).** Needs the Apple Developer Program ($99 a year; there is no
+  cheaper route). With a Developer ID identity in `MACOS_SIGN_IDENTITY` plus the secrets
+  `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password), the
+  macOS release signs with the hardened runtime, notarizes the `.dmg` and staples the
+  ticket, and the right-click → Open dance is over. Until then Homebrew is the painless
+  route.
 
 ### Ubuntu and Debian
 
@@ -607,12 +656,20 @@ behaviour-level spec of every fork surface, and
 ## Cutting a release
 
 Releases are driven by **`tgz-v*`** git tags — the same scheme the in-app updater
-compares (`tgz-vYYYY.MM.PATCH`). Push a tag, walk away, come back to a release:
+compares (`tgz-vYYYY.MM.PATCH`). Don't push the tag by hand; let the script do it
+once everything has already built:
 
 ```sh
-git tag tgz-v2026.08.10
-git push origin tgz-v2026.08.10
+ci/tgz-release.sh 2026.12.3 --dry-run   # build all three platforms from main, push nothing
+ci/tgz-release.sh 2026.12.3             # same, then tag, publish, and check every asset arrived
 ```
+
+The script refuses unless you're on a clean, pushed `main`. It runs the macOS,
+Windows and Debian release workflows by hand first (manual runs build and smoke-test
+but never publish), and only tags if all three pass. Then it waits for the tag runs
+and fails loudly if the release is missing the `.dmg`, the Windows installer or zip,
+or the `.deb`. That's the hole `tgz-v2026.12.1` fell through: a Windows fix landed
+after the tag, and the release went out without a Windows build.
 
 - [`tgzterminal-release.yml`](.github/workflows/tgzterminal-release.yml) builds the
   macOS universal `.dmg`.
